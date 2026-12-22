@@ -9,7 +9,7 @@
                     "start": 1,
                     "end": 5
                 },
-                "Challenge Round": {
+                "Relegation Round": {
                     "start": 6,
                     "end": 10
                 }
@@ -21,7 +21,7 @@
             "leg": 1,
             "start": 1
         },
-        "Challenge Round": {
+        "Relegation Round": {
             "format": "AfterSplit",
             "h2h": true,
             "leg": 1,

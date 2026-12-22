@@ -18,7 +18,7 @@ class AfterSplit:
 
     def __post_init__(self):
         self.teams: list[Team] = []
-        self.matches = self.matches or []
+        self._matches = self.matches = self.matches or []
         self.advance_to = None
 
     @property
@@ -89,4 +89,4 @@ class AfterSplit:
         for team in self.teams:
             team.reset()
         self.teams = []
-        self.matches = []
+        self.matches = self._matches

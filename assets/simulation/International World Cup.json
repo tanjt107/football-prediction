@@ -1,0 +1,44 @@
+{
+    "rounds": {
+        "Group Stage": {
+            "format": "Groups",
+            "h2h": true,
+            "leg": 1,
+            "advance_to": {
+                "16th Finals": {
+                    "start": 1,
+                    "end": 32
+                }
+            }
+        },
+        "16th Finals": {
+            "format": "Knockout",
+            "leg": 1,
+            "advance_to": "8th Finals"
+        },
+        "8th Finals": {
+            "format": "Knockout",
+            "leg": 1,
+            "advance_to": "Quarter-finals"
+        },
+        "Quarter-finals": {
+            "format": "Knockout",
+            "leg": 1,
+            "advance_to": "Semi-finals"
+        },
+        "Semi-finals": {
+            "format": "Knockout",
+            "leg": 1,
+            "advance_to": "Final"
+        },
+        "Final": {
+            "format": "Knockout",
+            "leg": 1,
+            "advance_to": "Winner"
+        },
+        "Winner": {
+            "format": "Winner"
+        }
+    },
+    "corrections": {}
+}

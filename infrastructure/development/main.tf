@@ -62,6 +62,7 @@ module "buckets" {
       "../../assets/simulation/International Asian Cup Qualification.json",
       "../../assets/simulation/International FIFA Club World Cup.json",
       "../../assets/simulation/International WC Qualification Asia.json",
+      "../../assets/simulation/International World Cup.json",
       "../../assets/simulation/Italy Serie A.json",
       "../../assets/simulation/Japan J1 League.json",
       "../../assets/simulation/Spain La Liga.json",
@@ -756,6 +757,7 @@ module "bigquery-outputs" {
     simulation_sea             = file("../../src/bigquery/sql/outputs/simulation_sea.sql")
     simulation_ucl_gs          = file("../../src/bigquery/sql/outputs/simulation_ucl_gs.sql")
     simulation_ucl_ko          = file("../../src/bigquery/sql/outputs/simulation_ucl_ko.sql")
+    simulation_wc_gs           = file("../../src/bigquery/sql/outputs/simulation_wc_gs.sql")
     simulation_wcq_r3          = file("../../src/bigquery/sql/outputs/simulation_wcq_r3.sql")
     team_ratings_club          = file("../../src/bigquery/sql/outputs/team_ratings_club.sql")
     team_ratings_international = file("../../src/bigquery/sql/outputs/team_ratings_international.sql")

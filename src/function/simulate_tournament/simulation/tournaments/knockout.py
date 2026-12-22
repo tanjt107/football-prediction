@@ -32,6 +32,9 @@ class Knockout:
 
     def add_teams(self, teams: list[Team]):
         name = self.name.lower().replace(" ", "_").replace("-", "_")
+        if not name[0].isalpha():
+            name = f"_{name}"
+            
         self.teams.extend(teams)
         for team in teams:
             team.log_sim_rounds(name)

@@ -191,13 +191,11 @@
     },
     {
         "name": "featureStartTime",
-        "type": "STRING",
-        "mode": "REQUIRED"
+        "type": "STRING"
     },
     {
         "name": "featureMatchSequence",
-        "type": "STRING",
-        "mode": "REQUIRED"
+        "type": "STRING"
     },
     {
         "name": "poolInfo",
@@ -310,13 +308,11 @@
             },
             {
                 "name": "name_ch",
-                "type": "STRING",
-                "mode": "REQUIRED"
+                "type": "STRING"
             },
             {
                 "name": "name_en",
-                "type": "STRING",
-                "mode": "REQUIRED"
+                "type": "STRING"
             },
             {
                 "name": "updateAt",
@@ -325,8 +321,7 @@
             },
             {
                 "name": "expectedSuspendDateTime",
-                "type": "STRING",
-                "mode": "REQUIRED"
+                "type": "STRING"
             },
             {
                 "name": "lines",
