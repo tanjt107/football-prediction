@@ -51,6 +51,10 @@ class Match:
         return self.status == "complete"
 
     @property
+    def is_draw(self) -> bool:
+        return self.home_score == self.away_score
+
+    @property
     def winning_team(self) -> Team | None:
         if not self.is_complete:
             return None
@@ -76,16 +80,10 @@ class Match:
 
     def simulate(self, avg_goal: float, home_adv: float, is_cup: bool = False):
         self._simulate(avg_goal, home_adv)
-        if self.winning_team or not is_cup:
-            self.set_status_complete()
-            return
-
-        self._simulate(avg_goal, home_adv, extra_time=True)
-        if self.winning_team:
-            self.set_status_complete()
-            return
-
-        self._winning_team = random.choice([self.home_team, self.away_team])
+        if is_cup and self.is_draw:
+            self._simulate(avg_goal, home_adv, extra_time=True)
+        if is_cup and self.is_draw:
+            self._winning_team = random.choice([self.home_team, self.away_team])
         self.set_status_complete()
 
     def log_teams_table(self, h2h=False):

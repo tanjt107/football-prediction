@@ -1,58 +1,61 @@
-const goalDiff = 5;
-
-function factorial(n) {
-    if (n === 0) {
-        return 1;
-    } else {
-        return n * factorial(n - 1);
-    }
-}
+const maxGoals = 12;
 
 if (projScore1 === null || projScore2 === null || handicap === null) {
     return [null, null, null];
 }
 
-let handicaps = String(handicap).split('/').map(function(x) {
+const homeExp = Math.max(projScore1, 1e-6);
+const awayExp = Math.max(projScore2, 1e-6);
+
+const handicaps = String(handicap).split('/').map(function(x) {
     return parseFloat(x);
 });
 
-let prob1 = new Array(goalDiff + 1).fill(0);
-let prob2 = new Array(goalDiff + 1).fill(0);
+const prob1 = new Array(maxGoals + 1).fill(0);
+const prob2 = new Array(maxGoals + 1).fill(0);
 
-for (let i = 0; i < goalDiff; i++) {
-    prob1[i] = Math.exp(-projScore1) * Math.pow(projScore1, i) / factorial(i);
-    prob2[i] = Math.exp(-projScore2) * Math.pow(projScore2, i) / factorial(i);
+let p1 = Math.exp(-homeExp);
+let p2 = Math.exp(-awayExp);
+prob1[0] = p1;
+prob2[0] = p2;
+
+for (let i = 1; i < maxGoals; i++) {
+    p1 = (p1 * homeExp) / i;
+    p2 = (p2 * awayExp) / i;
+    prob1[i] = p1;
+    prob2[i] = p2;
 }
 
-prob1[goalDiff] = 1 - prob1.reduce(function(a, b) {
+prob1[maxGoals] = Math.max(0, 1 - prob1.reduce(function(a, b) {
     return a + b;
-}, 0);
-prob2[goalDiff] = 1 - prob2.reduce(function(a, b) {
+}, 0));
+prob2[maxGoals] = Math.max(0, 1 - prob2.reduce(function(a, b) {
     return a + b;
-}, 0);
+}, 0));
 
 let probWin1 = 0;
 let probDraw = 0;
 let probWin2 = 0;
 
 for (let h of handicaps) {
-    for (let i = 0; i <= goalDiff; i++) {
-        for (let j = 0; j <= goalDiff; j++) {
-            let totalScore1 = i + h;
-            if (totalScore1 > j) {
-                probWin1 += prob1[i] * prob2[j];
-            } else if (totalScore1 < j) {
-                probWin2 += prob1[i] * prob2[j];
+    for (let i = 0; i <= maxGoals; i++) {
+        for (let j = 0; j <= maxGoals; j++) {
+            const p = prob1[i] * prob2[j];
+            const totalScore1 = i + h;
+            if (totalScore1 > j + 1e-9) {
+                probWin1 += p;
+            } else if (totalScore1 < j - 1e-9) {
+                probWin2 += p;
             } else {
-                probDraw += prob1[i] * prob2[j];
+                probDraw += p;
             }
         }
     }
 }
 
-let handicapCount = handicaps.length;
-probWin1 = probWin1 / handicapCount;
-probDraw = probDraw / handicapCount;
-probWin2 = probWin2 / handicapCount;
-
-return [probWin1, probDraw, probWin2];
+const handicapCount = handicaps.length;
+return [
+    probWin1 / handicapCount,
+    probDraw / handicapCount,
+    probWin2 / handicapCount,
+];

@@ -17,7 +17,10 @@ class BeforeSplit:
     advance_to: str | dict[str, int] | None = None
 
     def __post_init__(self):
-        self.matches = self.matches or self.scheduling(self.teams)
+        self.matches = self.matches or [
+            Match(home_team, away_team)
+            for home_team, away_team in self.scheduling(self.teams)
+        ]
 
     @property
     def scheduling(self):

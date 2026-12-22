@@ -22,7 +22,7 @@ def main(cloud_event: CloudEvent):
     message = decode_message(cloud_event)
     league = message["footystats_name"]
     blob = storage.download_blob(
-        blob_name=f"{league}.json", bucket_name="manual-340977255134-asia-east2"
+        blob_name=f"{league}.json", bucket_name=os.environ["INPUT_BUCKET_NAME"]
     )
     config = json.loads(blob)
 
