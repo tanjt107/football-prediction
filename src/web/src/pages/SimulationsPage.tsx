@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
+import { ArrowDown, ArrowUp } from 'lucide-react';
 import { api } from '../api/client';
 import { Crest } from '../components/Crest';
+import { DataState } from '../components/FilterControls';
 import { HeatCell } from '../components/HeatCell';
 import { RatingBadge } from '../components/RatingBadge';
 import { useApp } from '../context/AppContext';
@@ -40,12 +42,50 @@ function buildColumns(detail: SimulationDetailResponse, lang: Lang): SimColumn[]
   return cols;
 }
 
+function defaultSortKey(detail: SimulationDetailResponse): string {
+  return (
+    detail.round_columns.find((c) => ['winner', 'champion', 'champs'].includes(c.toLowerCase())) ||
+    detail.round_columns[detail.round_columns.length - 1] ||
+    '_1'
+  );
+}
+
+function SortTh({
+  id,
+  label,
+  sortKey,
+  sortDir,
+  onSort,
+  className = '',
+}: {
+  id: string;
+  label: string;
+  sortKey: string;
+  sortDir: 'desc' | 'asc';
+  onSort: (key: string) => void;
+  className?: string;
+}) {
+  return (
+    <th onClick={() => onSort(id)} className={`py-3 cursor-pointer hover:text-slate-900 dark:hover:text-white ${className}`}>
+      {label}
+      {sortKey === id &&
+        (sortDir === 'desc' ? (
+          <ArrowDown className="w-3 h-3 inline ml-0.5 text-emerald-500" />
+        ) : (
+          <ArrowUp className="w-3 h-3 inline ml-0.5 text-emerald-500" />
+        ))}
+    </th>
+  );
+}
+
 export function SimulationsPage() {
   const { lang, t } = useApp();
   const [list, setList] = useState<SimulationSummary[]>([]);
   const [selectedKey, setSelectedKey] = useState('');
   const [detail, setDetail] = useState<SimulationDetailResponse | null>(null);
   const [groupFilter, setGroupFilter] = useState('');
+  const [sortKey, setSortKey] = useState('_1');
+  const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -68,7 +108,11 @@ export function SimulationsPage() {
     setGroupFilter('');
     api
       .getSimulation(selectedKey)
-      .then(setDetail)
+      .then((res) => {
+        setDetail(res);
+        setSortKey(defaultSortKey(res));
+        setSortDir('desc');
+      })
       .catch(() => setDetail(null))
       .finally(() => setLoading(false));
   }, [selectedKey]);
@@ -78,17 +122,64 @@ export function SimulationsPage() {
     [detail]
   );
 
-  const rows = useMemo(
-    () => (detail ? (groupFilter ? detail.rows.filter((r) => r.group === groupFilter) : detail.rows) : []),
-    [detail, groupFilter]
-  );
-
   const columns = useMemo(() => (detail ? buildColumns(detail, lang) : []), [detail, lang]);
+
+  const toggleSort = (key: string) => {
+    if (sortKey === key) setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+    else {
+      setSortKey(key);
+      setSortDir(key === 'group' ? 'asc' : 'desc');
+    }
+  };
+
+  const rows = useMemo(() => {
+    if (!detail) return [];
+    const colMap = new Map(columns.map((c) => [c.key, c.getValue]));
+    const koTiebreak = [...detail.round_columns].reverse();
+    const isKo = detail.round_columns.length > 0;
+
+    let items = groupFilter ? detail.rows.filter((r) => r.group === groupFilter) : [...detail.rows];
+    if (isKo) {
+      items = items.filter(
+        (r) => detail.round_columns.some((c) => (r.rounds[c] ?? 0) > 0) || Object.keys(r.positions).length > 0
+      );
+    }
+
+    const dir = sortDir === 'desc' ? -1 : 1;
+    const getSortVal = (r: SimulationRow) => {
+      if (sortKey === 'rating') return r.rating ?? -1;
+      if (sortKey === 'gd') return r.projected_gd ?? -999;
+      if (sortKey === 'pts') return r.projected_points ?? -1;
+      return colMap.get(sortKey)?.(r) ?? 0;
+    };
+
+    return items.sort((a, b) => {
+      if (sortKey === 'group') {
+        const g = (a.group || '').localeCompare(b.group || '');
+        if (g !== 0) return g * dir;
+        return (b.projected_points ?? 0) - (a.projected_points ?? 0);
+      }
+      const primary = getSortVal(a) - getSortVal(b);
+      if (Math.abs(primary) > 1e-6) return primary * dir;
+      for (const col of koTiebreak) {
+        const d = (b.rounds[col] ?? 0) - (a.rounds[col] ?? 0);
+        if (Math.abs(d) > 1e-6) return d;
+      }
+      return (b.projected_points ?? 0) - (a.projected_points ?? 0) || (b.rating ?? 0) - (a.rating ?? 0);
+    });
+  }, [detail, columns, groupFilter, sortKey, sortDir]);
 
   return (
     <div className="space-y-5">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-        <h1 className="text-2xl font-extrabold tracking-tight">{t('navSimulations')}</h1>
+        <div>
+          <h1 className="text-2xl font-extrabold tracking-tight">{t('navSimulations')}</h1>
+          {detail?.meta.updated_at && (
+            <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-num mt-0.5">
+              {t('updatedAt')}: {detail.meta.updated_at}
+            </p>
+          )}
+        </div>
         {groups.length > 0 && (
           <select
             value={groupFilter}
@@ -125,23 +216,19 @@ export function SimulationsPage() {
         })}
       </div>
 
-      {loading ? (
-        <div className="py-16 text-center text-sm text-slate-500">{t('loading')}</div>
-      ) : !detail ? (
-        <div className="py-16 text-center text-sm text-slate-500">{t('noData')}</div>
-      ) : (
+      <DataState loading={loading} empty={!detail}>
         <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70">
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
+              <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-xs font-semibold uppercase tracking-wider text-slate-500 select-none">
                 <th className="py-3 px-4 w-12">#</th>
                 <th className="py-3 px-4">{t('team')}</th>
-                {groups.length > 0 && <th className="py-3 px-3">Group</th>}
-                <th className="py-3 px-3 text-center">{t('rating')}</th>
-                <th className="py-3 px-3 text-right">{t('projGd')}</th>
-                <th className="py-3 px-3 text-right">{t('projPts')}</th>
+                {groups.length > 0 && <SortTh id="group" label="Group" sortKey={sortKey} sortDir={sortDir} onSort={toggleSort} className="px-3" />}
+                <SortTh id="rating" label={t('rating')} sortKey={sortKey} sortDir={sortDir} onSort={toggleSort} className="px-3 text-center" />
+                <SortTh id="gd" label={t('projGd')} sortKey={sortKey} sortDir={sortDir} onSort={toggleSort} className="px-3 text-right" />
+                <SortTh id="pts" label={t('projPts')} sortKey={sortKey} sortDir={sortDir} onSort={toggleSort} className="px-3 text-right" />
                 {columns.map((col) => (
-                  <th key={col.key} className="py-3 px-2 text-center w-20">{col.label}</th>
+                  <SortTh key={col.key} id={col.key} label={col.label} sortKey={sortKey} sortDir={sortDir} onSort={toggleSort} className="px-2 text-center w-20" />
                 ))}
               </tr>
             </thead>
@@ -157,7 +244,9 @@ export function SimulationsPage() {
                         <span className="font-semibold">{name}</span>
                       </div>
                     </td>
-                    {groups.length > 0 && <td className="py-2.5 px-3 text-xs font-mono-num text-slate-500">{r.group || '—'}</td>}
+                    {groups.length > 0 && (
+                      <td className="py-2.5 px-3 text-xs font-mono-num text-slate-500">{r.group || '—'}</td>
+                    )}
                     <td className="py-2.5 px-3 text-center"><RatingBadge rating={r.rating} small /></td>
                     <td className="py-2.5 px-3 text-right font-mono-num text-xs">
                       {r.projected_gd != null ? `${r.projected_gd > 0 ? '+' : ''}${r.projected_gd.toFixed(1)}` : '—'}
@@ -176,7 +265,7 @@ export function SimulationsPage() {
             </tbody>
           </table>
         </div>
-      )}
+      </DataState>
     </div>
   );
 }

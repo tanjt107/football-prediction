@@ -8,6 +8,7 @@ WITH result AS (
     defence,
     table.scored - table.conceded AS goal_diff,
     table.wins * 3 + table.draws + COALESCE(table.correction, 0) AS points,
+    COALESCE(rounds._16th_finals, 0) AS r32,
     COALESCE(rounds._8th_finals, 0) AS r16,
     COALESCE(rounds.quarter_finals, 0) AS qf,
     COALESCE(rounds.semi_finals, 0) AS sf,
@@ -17,8 +18,8 @@ WITH result AS (
   FROM `simulation.leagues_latest` leagues
   JOIN master.teams ON leagues.team = teams.footystats_id
   JOIN solver.team_ratings ON teams.solver_id = team_ratings.id
-  WHERE _LEAGUE = 'Asia AFC Cup'
-  AND team_ratings._TYPE = 'Club'
+  WHERE _LEAGUE = 'International World Cup'
+  AND team_ratings._TYPE = 'International'
 )
 
 SELECT
@@ -30,6 +31,7 @@ SELECT
   ROUND(defence, 2) AS defence,
   ROUND(goal_diff, 1) AS goal_diff,
   ROUND(points, 1) AS points,
+  ROUND(r32, 3) AS r32,
   ROUND(r16, 3) AS r16,
   ROUND(qf, 3) AS qf,
   ROUND(sf, 3) AS sf,
@@ -37,4 +39,3 @@ SELECT
   ROUND(winner, 3) AS winner,
   FORMAT_TIMESTAMP('%F %H:%M', TIMESTAMP_ADD(TIMESTAMP_SECONDS(_DATE_UNIX), INTERVAL 2 HOUR), 'Asia/Hong_Kong') AS date_unix
 FROM result
-ORDER BY _group IN ('E', 'F') DESC, _group IN ('G', 'H') DESC, _group, points DESC

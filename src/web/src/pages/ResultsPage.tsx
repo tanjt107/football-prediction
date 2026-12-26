@@ -1,46 +1,39 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api/client';
 import { Crest } from '../components/Crest';
-import { LeagueSelect, SearchInput, uniqueLeagues } from '../components/FilterControls';
+import { DataState, LeagueSelect, SearchInput, filterMatches, uniqueLeagues } from '../components/FilterControls';
 import { ProbabilityBar } from '../components/ProbabilityBar';
 import { useApp } from '../context/AppContext';
 import { pickLocalized } from '../i18n/translations';
 import type { ResultMatch } from '../types/api';
 
-const DAY_OPTIONS = [
-  { value: 7, key: 'days7' as const },
-  { value: 14, key: 'days14' as const },
-  { value: 30, key: 'days30' as const },
-  { value: 90, key: 'days90' as const },
-];
+function formatLocalDate(offsetDays = 0): string {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 
 export function ResultsPage() {
   const { lang, t } = useApp();
-  const [days, setDays] = useState(14);
+  const [startDate, setStartDate] = useState(() => formatLocalDate(-6));
+  const [endDate, setEndDate] = useState(() => formatLocalDate(0));
   const [results, setResults] = useState<ResultMatch[]>([]);
   const [loading, setLoading] = useState(true);
   const [leagueFilter, setLeagueFilter] = useState('');
   const [search, setSearch] = useState('');
 
   useEffect(() => {
+    if (!startDate || !endDate || startDate > endDate) return;
     setLoading(true);
     api
-      .getResults(days)
+      .getResults(startDate, endDate)
       .then(setResults)
       .catch(() => setResults([]))
       .finally(() => setLoading(false));
-  }, [days]);
+  }, [startDate, endDate]);
 
   const leagues = useMemo(() => uniqueLeagues(results), [results]);
-
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return results.filter((m) => {
-      if (leagueFilter && m.league_name_en !== leagueFilter) return false;
-      if (!q) return true;
-      return [m.home_name_en, m.away_name_en, m.home_name, m.away_name].some((s) => s.toLowerCase().includes(q));
-    });
-  }, [results, leagueFilter, search]);
+  const filtered = useMemo(() => filterMatches(results, leagueFilter, search), [results, leagueFilter, search]);
 
   return (
     <div className="space-y-5">
@@ -48,32 +41,30 @@ export function ResultsPage() {
         <h1 className="text-2xl font-extrabold tracking-tight">{t('navResults')}</h1>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-0.5">
-            {DAY_OPTIONS.map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                onClick={() => setDays(opt.value)}
-                className={`px-2.5 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
-                  days === opt.value
-                    ? 'bg-emerald-500 text-white'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                {t(opt.key)}
-              </button>
-            ))}
+          <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs">
+            <input
+              type="date"
+              value={startDate}
+              max={endDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              className="bg-transparent font-mono-num outline-none"
+            />
+            <span className="text-slate-400">–</span>
+            <input
+              type="date"
+              value={endDate}
+              min={startDate}
+              max={formatLocalDate(0)}
+              onChange={(e) => setEndDate(e.target.value)}
+              className="bg-transparent font-mono-num outline-none"
+            />
           </div>
           <SearchInput value={search} onChange={setSearch} />
           <LeagueSelect leagues={leagues} value={leagueFilter} onChange={setLeagueFilter} />
         </div>
       </div>
 
-      {loading ? (
-        <div className="py-16 text-center text-sm text-slate-500">{t('loading')}</div>
-      ) : filtered.length === 0 ? (
-        <div className="py-16 text-center text-sm text-slate-500">{t('noData')}</div>
-      ) : (
+      <DataState loading={loading} empty={filtered.length === 0}>
         <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70">
           <table className="w-full text-sm">
             <thead>
@@ -126,7 +117,13 @@ export function ResultsPage() {
                       <div>{m.away_xg?.toFixed(2) ?? '—'}</div>
                     </td>
                     <td className="py-3 px-4">
-                      <ProbabilityBar home={m.prob_home} draw={m.prob_draw} away={m.prob_away} compact />
+                      <ProbabilityBar
+                        home={m.prob_home}
+                        draw={m.prob_draw}
+                        away={m.prob_away}
+                        compact
+                        actual={m.home_goals > m.away_goals ? 'home' : m.home_goals < m.away_goals ? 'away' : 'draw'}
+                      />
                     </td>
                   </tr>
                 );
@@ -134,7 +131,7 @@ export function ResultsPage() {
             </tbody>
           </table>
         </div>
-      )}
+      </DataState>
     </div>
   );
 }

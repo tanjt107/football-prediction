@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Literal
 
@@ -74,16 +75,22 @@ def schedule(
     ]
 
 
+HKT = timezone(timedelta(hours=8))
+
+
 @app.get("/api/results", response_model=list[ResultMatch])
 def results(
-    days: int = Query(default=14, ge=1, le=365),
+    start_date: date | None = Query(default=None),
+    end_date: date | None = Query(default=None),
     league: str | None = Query(default=None),
     search: str | None = Query(default=None),
-    limit: int = Query(default=100, ge=1, le=500),
+    limit: int = Query(default=200, ge=1, le=500),
 ) -> list[ResultMatch]:
+    end = end_date or datetime.now(HKT).date()
+    start = start_date or (end - timedelta(days=6))
     rows = [
         m
-        for m in get_repo().get_results(days)
+        for m in get_repo().get_results(start.isoformat(), end.isoformat())
         if _match_text(league, m.league_name_en, m.league_name)
         and _match_text(search, m.home_name_en, m.away_name_en, m.home_name, m.away_name)
     ]

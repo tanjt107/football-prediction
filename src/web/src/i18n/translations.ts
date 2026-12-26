@@ -2,9 +2,8 @@ export type Lang = 'en' | 'zh';
 
 export const translations = {
   en: {
-    brand: 'PitchMetric',
-    subtitle: 'Dixon-Coles Football Analytics',
-    navSchedule: 'Schedule',
+    brand: 'Football Analysis',
+    navSchedule: 'Matches',
     navResults: 'Results',
     navRatings: 'Rankings',
     navSimulations: 'Simulations',
@@ -32,17 +31,12 @@ export const translations = {
     rating: 'Rating',
     score: 'Score',
     adjGoals: 'Adj. G',
-    days7: '7D',
-    days14: '14D',
-    days30: '30D',
-    days90: '90D',
     projPts: 'Proj. Pts',
     projGd: 'Proj. GD',
   },
   zh: {
-    brand: 'PitchMetric',
-    subtitle: 'Dixon-Coles 足球預測分析',
-    navSchedule: '賽程預測',
+    brand: '足球分析',
+    navSchedule: '賽事預測',
     navResults: '賽果回顧',
     navRatings: '球隊評分',
     navSimulations: '聯賽模擬',
@@ -70,10 +64,6 @@ export const translations = {
     rating: '評分',
     score: '比分',
     adjGoals: '調整入球',
-    days7: '7日',
-    days14: '14日',
-    days30: '30日',
-    days90: '90日',
     projPts: '預期積分',
     projGd: '預期得失球',
   },
@@ -88,6 +78,7 @@ export function pickLocalized(lang: Lang, en?: string | null, zh?: string | null
 const ROUND_LABELS: Record<string, { en: string; zh: string }> = {
   champion: { en: 'Title', zh: '冠軍' },
   winner: { en: 'Winner', zh: '冠軍' },
+  champs: { en: 'Title', zh: '冠軍' },
   top_4: { en: 'Top 4', zh: '前四' },
   relegation: { en: 'Releg.', zh: '降班' },
   final: { en: 'Final', zh: '決賽' },
@@ -96,6 +87,8 @@ const ROUND_LABELS: Record<string, { en: string; zh: string }> = {
   round_of_16: { en: 'R16', zh: '十六強' },
   _8th_finals: { en: 'R16', zh: '十六強' },
   round_of_32: { en: 'R32', zh: '三十二強' },
+  _16th_finals: { en: 'R32', zh: '三十二強' },
+  knockout_round_play_offs: { en: 'PO', zh: '附加賽' },
 };
 
 export function formatRoundLabel(key: string, lang: Lang): string {

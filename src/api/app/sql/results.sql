@@ -39,7 +39,8 @@ WITH raw_matches AS (
     AND ls._TYPE = asolv._TYPE
     AND away_teams.solver_id = asolv.id
   WHERE matches.status = 'complete'
-    AND matches.date_unix >= UNIX_SECONDS(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL @days DAY))
+    AND matches.date_unix >= UNIX_SECONDS(TIMESTAMP(@start_date, 'Asia/Hong_Kong'))
+    AND matches.date_unix < UNIX_SECONDS(TIMESTAMP_ADD(TIMESTAMP(@end_date, 'Asia/Hong_Kong'), INTERVAL 1 DAY))
     AND (home_teams.is_simulate OR away_teams.is_simulate OR leagues.is_simulate
          OR home_teams.country = 'Hong Kong' OR away_teams.country = 'Hong Kong' OR leagues.is_manual)
   QUALIFY ROW_NUMBER() OVER (PARTITION BY matches.id ORDER BY ls._DATE_UNIX DESC) = 1

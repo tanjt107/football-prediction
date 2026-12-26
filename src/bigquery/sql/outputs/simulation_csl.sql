@@ -31,4 +31,3 @@ SELECT
   ROUND(relegation, 3) AS relegation,
   FORMAT_TIMESTAMP('%F %H:%M', TIMESTAMP_ADD(TIMESTAMP_SECONDS(_DATE_UNIX), INTERVAL 2 HOUR), 'Asia/Hong_Kong') AS date_unix
 FROM result
-ORDER BY points DESC

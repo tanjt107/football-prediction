@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api/client';
 import { Crest } from '../components/Crest';
-import { LeagueSelect, SearchInput, uniqueLeagues } from '../components/FilterControls';
+import { DataState, LeagueSelect, SearchInput, filterMatches, uniqueLeagues } from '../components/FilterControls';
 import { ProbabilityBar } from '../components/ProbabilityBar';
 import { RatingBadge } from '../components/RatingBadge';
 import { useApp } from '../context/AppContext';
@@ -24,15 +24,7 @@ export function SchedulePage() {
   }, []);
 
   const leagues = useMemo(() => uniqueLeagues(matches), [matches]);
-
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return matches.filter((m) => {
-      if (leagueFilter && m.league_name_en !== leagueFilter) return false;
-      if (!q) return true;
-      return [m.home_name_en, m.away_name_en, m.home_name, m.away_name].some((s) => s.toLowerCase().includes(q));
-    });
-  }, [matches, leagueFilter, search]);
+  const filtered = useMemo(() => filterMatches(matches, leagueFilter, search), [matches, leagueFilter, search]);
 
   return (
     <div className="space-y-5">
@@ -44,11 +36,7 @@ export function SchedulePage() {
         </div>
       </div>
 
-      {loading ? (
-        <div className="py-16 text-center text-sm text-slate-500">{t('loading')}</div>
-      ) : filtered.length === 0 ? (
-        <div className="py-16 text-center text-sm text-slate-500">{t('noData')}</div>
-      ) : (
+      <DataState loading={loading} empty={filtered.length === 0}>
         <div className="space-y-3">
           {filtered.map((m) => {
             const leagueLabel = pickLocalized(lang, m.league_name_en, m.league_name);
@@ -138,7 +126,7 @@ export function SchedulePage() {
             );
           })}
         </div>
-      )}
+      </DataState>
     </div>
   );
 }

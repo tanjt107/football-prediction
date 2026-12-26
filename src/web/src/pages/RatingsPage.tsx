@@ -2,11 +2,22 @@ import { useEffect, useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, Minus } from 'lucide-react';
 import { api } from '../api/client';
 import { Crest } from '../components/Crest';
-import { LeagueSelect, SearchInput, uniqueLeagues } from '../components/FilterControls';
+import { DataState, LeagueSelect, SearchInput, uniqueLeagues } from '../components/FilterControls';
 import { RatingBadge } from '../components/RatingBadge';
 import { useApp } from '../context/AppContext';
 import { pickLocalized } from '../i18n/translations';
 import type { TeamRatingRow } from '../types/api';
+
+function MetricBar({ value, pct, color }: { value: number; pct: number; color: string }) {
+  return (
+    <div className="flex items-center gap-2">
+      <span className="font-mono-num text-xs font-semibold w-9">{value.toFixed(2)}</span>
+      <div className="flex-1 h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+        <div style={{ width: `${pct}%` }} className={`h-full ${color}`} />
+      </div>
+    </div>
+  );
+}
 
 export function RatingsPage() {
   const { lang, t } = useApp();
@@ -39,7 +50,14 @@ export function RatingsPage() {
   return (
     <div className="space-y-5">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-        <h1 className="text-2xl font-extrabold tracking-tight">{t('navRatings')}</h1>
+        <div>
+          <h1 className="text-2xl font-extrabold tracking-tight">{t('navRatings')}</h1>
+          {rows[0]?.updated_at && (
+            <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-num mt-0.5">
+              {t('updatedAt')}: {rows[0].updated_at}
+            </p>
+          )}
+        </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-0.5">
@@ -65,11 +83,7 @@ export function RatingsPage() {
         </div>
       </div>
 
-      {loading ? (
-        <div className="py-16 text-center text-sm text-slate-500">{t('loading')}</div>
-      ) : filtered.length === 0 ? (
-        <div className="py-16 text-center text-sm text-slate-500">{t('noData')}</div>
-      ) : (
+      <DataState loading={loading} empty={filtered.length === 0}>
         <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70">
           <table className="w-full text-sm">
             <thead>
@@ -121,20 +135,14 @@ export function RatingsPage() {
                       </td>
                     )}
                     <td className="py-3 px-4">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono-num text-xs font-semibold w-9">{row.offence.toFixed(2)}</span>
-                        <div className="flex-1 h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                          <div style={{ width: `${Math.min(100, (row.offence / 3.2) * 100)}%` }} className="h-full bg-emerald-500" />
-                        </div>
-                      </div>
+                      <MetricBar value={row.offence} pct={Math.min(100, (row.offence / 3.2) * 100)} color="bg-emerald-500" />
                     </td>
                     <td className="py-3 px-4">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono-num text-xs font-semibold w-9">{row.defence.toFixed(2)}</span>
-                        <div className="flex-1 h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                          <div style={{ width: `${Math.min(100, Math.max(8, ((2.8 - row.defence) / 2.4) * 100))}%` }} className="h-full bg-sky-500" />
-                        </div>
-                      </div>
+                      <MetricBar
+                        value={row.defence}
+                        pct={Math.min(100, Math.max(8, ((2.8 - row.defence) / 2.4) * 100))}
+                        color="bg-sky-500"
+                      />
                     </td>
                     <td className="py-3 px-4 text-right">
                       <RatingBadge rating={row.rating} />
@@ -145,7 +153,7 @@ export function RatingsPage() {
             </tbody>
           </table>
         </div>
-      )}
+      </DataState>
     </div>
   );
 }

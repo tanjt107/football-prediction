@@ -49,14 +49,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <div className="flex items-center gap-3">
               <NavLink to="/" className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center text-white font-black text-sm">
-                  PM
+                  FA
                 </div>
-                <div className="leading-tight">
-                  <div className="font-extrabold tracking-tight text-base">{t('brand')}</div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 hidden sm:block">
-                    {t('subtitle')}
-                  </div>
-                </div>
+                <div className="font-extrabold tracking-tight text-base">{t('brand')}</div>
               </NavLink>
               {meta?.data_source === 'mock' && (
                 <span className="hidden md:inline-flex rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300 ring-1 ring-amber-500/30">

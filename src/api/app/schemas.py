@@ -24,9 +24,8 @@ class MetaResponse(BaseModel):
     simulations: list[SimulationSummary] = Field(default_factory=list)
 
 
-class ScheduleMatch(BaseModel):
+class MatchBase(BaseModel):
     match_id: str
-    kick_off_time: str
     league_name: str
     league_name_en: str
     league_transfermarkt_id: str | None = None
@@ -36,13 +35,17 @@ class ScheduleMatch(BaseModel):
     away_name: str
     away_name_en: str
     away_transfermarkt_id: int | None = None
+    prob_home: float | None = None
+    prob_draw: float | None = None
+    prob_away: float | None = None
+
+
+class ScheduleMatch(MatchBase):
+    kick_off_time: str
     home_rating: float | None = None
     away_rating: float | None = None
     home_exp: float | None = None
     away_exp: float | None = None
-    prob_home: float | None = None
-    prob_draw: float | None = None
-    prob_away: float | None = None
     hkjc_home: float | None = None
     hkjc_draw: float | None = None
     hkjc_away: float | None = None
@@ -50,21 +53,8 @@ class ScheduleMatch(BaseModel):
     update_at: str | None = None
 
 
-class ResultMatch(BaseModel):
-    match_id: str
+class ResultMatch(MatchBase):
     match_date: str
-    league_name: str
-    league_name_en: str
-    league_transfermarkt_id: str | None = None
-    home_name: str
-    home_name_en: str
-    home_transfermarkt_id: int | None = None
-    away_name: str
-    away_name_en: str
-    away_transfermarkt_id: int | None = None
-    prob_home: float | None = None
-    prob_draw: float | None = None
-    prob_away: float | None = None
     home_goals: int
     away_goals: int
     home_adj: float | None = None

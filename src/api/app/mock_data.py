@@ -152,9 +152,8 @@ class MockRepository:
     def get_schedule(self) -> list[ScheduleMatch]:
         return self._schedule
 
-    def get_results(self, days: int = 14) -> list[ResultMatch]:
-        cutoff = (self.now - timedelta(days=days)).strftime("%Y-%m-%d %H:%M")
-        return [r for r in self._results if r.match_date >= cutoff]
+    def get_results(self, start_date: str, end_date: str) -> list[ResultMatch]:
+        return [r for r in self._results if start_date <= r.match_date[:10] <= end_date]
 
     def get_ratings(self, team_type: str = "Club") -> list[TeamRatingRow]:
         return self._clubs if team_type == "Club" else self._intl

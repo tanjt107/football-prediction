@@ -30,7 +30,8 @@ def test_schedule_and_results():
     assert len(filtered) > 0
     assert all("Arsenal" in m["home_name_en"] or "Arsenal" in m["away_name_en"] for m in filtered)
 
-    assert len(client.get("/api/results", params={"days": 30}).json()) > 0
+    assert len(client.get("/api/results").json()) > 0
+    assert len(client.get("/api/results", params={"start_date": "2020-01-01", "end_date": "2099-12-31"}).json()) > 0
 
 
 def test_ratings():

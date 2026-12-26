@@ -37,7 +37,7 @@ data "archive_file" "file" {
 
 resource "google_storage_bucket_object" "object" {
   bucket = var.bucket_name
-  name   = "${var.name}.zip"
+  name   = "${var.name}-${data.archive_file.file.output_md5}.zip"
   source = data.archive_file.file.output_path
 }
 

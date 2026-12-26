@@ -68,11 +68,15 @@ class BigQueryRepository:
             lambda: [ScheduleMatch(**r) for r in self._query("schedule.sql")],
         )
 
-    def get_results(self, days: int = 14) -> list[ResultMatch]:
+    def get_results(self, start_date: str, end_date: str) -> list[ResultMatch]:
         return self._cached(
-            f"results:{days}",
+            f"results:{start_date}:{end_date}",
             lambda: [
-                ResultMatch(**r) for r in self._query("results.sql", {"days": ("INT64", days)})
+                ResultMatch(**r)
+                for r in self._query(
+                    "results.sql",
+                    {"start_date": ("STRING", start_date), "end_date": ("STRING", end_date)},
+                )
             ],
         )
 
@@ -138,14 +142,6 @@ class BigQueryRepository:
                     )
                 )
 
-            rows.sort(
-                key=lambda x: (
-                    x.group or "",
-                    -(x.rounds.get("winner") or x.positions.get("_1") or 0.0),
-                    -(x.projected_points or 0.0),
-                    -(x.rating or 0.0),
-                )
-            )
             return SimulationDetailResponse(
                 meta=meta, rows=rows, round_columns=round_cols, position_count=max_pos
             )

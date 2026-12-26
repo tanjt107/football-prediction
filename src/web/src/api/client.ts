@@ -18,7 +18,8 @@ async function getJson<T>(path: string): Promise<T> {
 export const api = {
   getMeta: () => getJson<MetaResponse>('/api/meta'),
   getSchedule: () => getJson<ScheduleMatch[]>('/api/schedule'),
-  getResults: (days: number) => getJson<ResultMatch[]>(`/api/results?days=${days}&limit=200`),
+  getResults: (startDate: string, endDate: string) =>
+    getJson<ResultMatch[]>(`/api/results?start_date=${startDate}&end_date=${endDate}&limit=200`),
   getRatings: (type: 'Club' | 'International') =>
     getJson<TeamRatingRow[]>(`/api/ratings?type=${type}`),
   listSimulations: () => getJson<SimulationSummary[]>('/api/simulations'),

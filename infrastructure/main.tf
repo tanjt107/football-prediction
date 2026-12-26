@@ -737,13 +737,12 @@ module "bigquery-outputs" {
   views = {
     for name in [
       "results", "schedule",
-      "simulation_acl2_gs", "simulation_acle_gs", "simulation_acq",
+      "simulation_acl2", "simulation_acle", "simulation_acq",
       "simulation_bun", "simulation_cl1", "simulation_csl",
-      "simulation_cwc_gs", "simulation_cwc_ko", "simulation_ed1",
+      "simulation_cwc", "simulation_ed1",
       "simulation_epl", "simulation_hkpl", "simulation_j1",
       "simulation_li1", "simulation_ll", "simulation_sea",
-      "simulation_ucl_gs", "simulation_ucl_ko", "simulation_wc_gs",
-      "simulation_wcq_r3",
+      "simulation_ucl", "simulation_wc", "simulation_wcq_r3",
       "team_ratings_club", "team_ratings_international",
     ] : name => file("${local.bq_sql}/outputs/${name}.sql")
   }

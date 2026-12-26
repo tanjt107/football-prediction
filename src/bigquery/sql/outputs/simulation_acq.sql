@@ -29,4 +29,3 @@ SELECT
   ROUND(ac, 3) AS ac,
   FORMAT_TIMESTAMP('%F %H:%M', TIMESTAMP_ADD(TIMESTAMP_SECONDS(_DATE_UNIX), INTERVAL 2 HOUR), 'Asia/Hong_Kong') AS date_unix
 FROM result
-ORDER BY _group <> 'C', _group, points DESC

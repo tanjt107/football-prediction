@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Search } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { pickLocalized } from '../i18n/translations';
@@ -17,6 +18,16 @@ export function uniqueLeagues<T extends { league_name_en?: string | null; league
     }
   }
   return Array.from(map.values());
+}
+
+export function filterMatches<
+  T extends { league_name_en: string; home_name: string; home_name_en: string; away_name: string; away_name_en: string }
+>(items: T[], leagueFilter: string, search: string): T[] {
+  const q = search.trim().toLowerCase();
+  return items.filter((m) => {
+    if (leagueFilter && m.league_name_en !== leagueFilter) return false;
+    return !q || [m.home_name_en, m.away_name_en, m.home_name, m.away_name].some((s) => s.toLowerCase().includes(q));
+  });
 }
 
 export function SearchInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
@@ -59,4 +70,11 @@ export function LeagueSelect({
       ))}
     </select>
   );
+}
+
+export function DataState({ loading, empty, children }: { loading: boolean; empty: boolean; children: ReactNode }) {
+  const { t } = useApp();
+  if (loading) return <div className="py-16 text-center text-sm text-slate-500">{t('loading')}</div>;
+  if (empty) return <div className="py-16 text-center text-sm text-slate-500">{t('noData')}</div>;
+  return <>{children}</>;
 }
