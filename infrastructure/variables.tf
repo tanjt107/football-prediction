@@ -1,34 +1,34 @@
 variable "environment" {
-  default     = "dev"
+  description = "Environment suffix for the GCP project ID (e.g., 'prod')."
   type        = string
-  description = "The environment to prepare (e.g., 'dev', 'prod')."
+  default     = "prod"
 }
 
 variable "billing_account" {
+  description = "The ID of the billing account to associate this project with."
   type        = string
-  description = "The ID of the billing account to associate this project with"
 }
 
 variable "region" {
-  default     = "asia-east2"
-  type        = string
   description = "Region where resources are created."
+  type        = string
+  default     = "asia-east2"
 }
 
 variable "deploy_web_services" {
-  default     = false
-  type        = bool
   description = "Enable deployment of Cloud Run API and Web services after pushing container images."
+  type        = bool
+  default     = false
 }
 
 variable "api_image" {
-  default     = ""
-  type        = string
   description = "Optional custom image URI for football-api."
+  type        = string
+  default     = ""
 }
 
 variable "web_image" {
-  default     = ""
-  type        = string
   description = "Optional custom image URI for football-web."
+  type        = string
+  default     = ""
 }

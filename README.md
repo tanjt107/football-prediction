@@ -14,7 +14,7 @@ End-to-end football rating, match prediction, and tournament Monte Carlo simulat
 - **Tournament Simulation (`src/function/simulate_tournament/`)**: 10,000 Monte Carlo runs per competition using exact Dixon-Coles scoreline sampling and tiebreakers.
 - **Public Analytics API (`src/api/`)**: Read-only FastAPI service querying BigQuery (`outputs.*`, `solver.*`, `simulation.*`) with a 20-minute TTL cache and `MOCK_DATA` mode for local development.
 - **Web Dashboard (`src/web/`)**: React + Vite + TypeScript + Tailwind CSS v4 (English / 繁體中文, Dark / Light mode) covering Schedule, Results, Rankings, and Simulations.
-- **Infrastructure (`infrastructure/`)**: Shared Terraform stack (`modules/stack`) for `production` and `development`, bundling `src/shared/` into Cloud Functions and managing Cloud Run (`football-api`, `football-web`).
+- **Infrastructure (`infrastructure/`)**: Single-environment Terraform root managing GCP Cloud Functions (with `src/shared/` bundled dynamically), BigQuery, GCS, and Cloud Run (`football-api`, `football-web`).
 
 ## Repository Layout
 
@@ -25,7 +25,7 @@ src/
   bigquery/      External table schemas, SQL views, TVFs, JS UDF (matchProbs.js)
   api/           Read-only FastAPI backend + standalone SQL queries
   web/           React + TypeScript frontend + Nginx production container
-infrastructure/  Terraform modules (stack, cloud-run, event-function, bigquery, ...)
+infrastructure/  Terraform root & reusable modules (cloud-run, event-function, bigquery, ...)
 tests/           Pytest suite (model, simulation, BigQuery UDF parity, API)
 ```
 
@@ -59,20 +59,20 @@ Open `http://localhost:5173`.
 
 1. **Create Artifact Registry (`web-apps`) & sync data pipeline**:
    ```bash
-   cd infrastructure/production
+   cd infrastructure
    terraform init
    terraform plan
    terraform apply
    ```
 2. **Build & push API and Web container images** (from repo root):
    ```bash
-   REGISTRY=$(terraform -chdir=infrastructure/production output -raw web_artifact_registry)
+   REGISTRY=$(terraform -chdir=infrastructure output -raw web_artifact_registry)
    gcloud builds submit --tag "$REGISTRY/football-api:latest" --file src/api/Dockerfile .
    gcloud builds submit --tag "$REGISTRY/football-web:latest" --file src/web/Dockerfile .
    ```
 3. **Deploy Cloud Run services**:
    ```bash
-   cd infrastructure/production
+   cd infrastructure
    terraform apply -var="deploy_web_services=true"
    ```
    `football-web` (Nginx) automatically reverse-proxies `/api/*` to `football-api`'s Cloud Run URL.

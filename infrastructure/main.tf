@@ -1,14 +1,14 @@
 locals {
-  assets_dir = "${var.root_path}/assets"
-  creds_dir  = "${var.root_path}/credentials"
-  fn_dir     = "${var.root_path}/src/function"
-  shared_dir = "${var.root_path}/src/shared"
-  bq_schema  = "${var.root_path}/src/bigquery/schema"
-  bq_sql     = "${var.root_path}/src/bigquery/sql"
+  assets_dir = "../assets"
+  creds_dir  = "../credentials"
+  fn_dir     = "../src/function"
+  shared_dir = "../src/shared"
+  bq_schema  = "../src/bigquery/schema"
+  bq_sql     = "../src/bigquery/sql"
 }
 
 module "project" {
-  source = "../project"
+  source = "./modules/project"
 
   name            = "Football Prediction ${var.environment}"
   project_id      = "football-prediction-${var.environment}"
@@ -33,12 +33,12 @@ module "project" {
 }
 
 module "buckets" {
-  source = "../storage"
+  source = "./modules/storage"
 
   suffix        = "${module.project.project_number}-${var.region}"
   location      = var.region
   project_id    = module.project.project_id
-  force_destroy = var.bucket_force_destroy
+  force_destroy = false
   names = [
     "footystats-league-list",
     "footystats-matches",
@@ -80,7 +80,7 @@ module "buckets" {
 }
 
 module "api-key" {
-  source = "../secret"
+  source = "./modules/secret"
 
   secrets    = { "FOOTYSTATS_API_KEY" = file("${local.creds_dir}/footystats.txt") }
   project_id = module.project.project_id
@@ -90,7 +90,7 @@ module "api-key" {
   footystats
  *****************************************/
 module "footystats-league-list-topic" {
-  source = "../pubsub"
+  source = "./modules/pubsub"
 
   topic      = "footystats-league-list"
   project_id = module.project.project_id
@@ -104,14 +104,14 @@ resource "google_artifact_registry_repository" "repository" {
 }
 
 module "footystats-delta-load" {
-  source = "../scheduled-function"
+  source = "./modules/scheduled-function"
 
   function_name                  = "footystats_publish_season_ids_delta"
   docker_repository              = google_artifact_registry_repository.repository.id
   bucket_name                    = module.buckets.names["gcf"]
   job_name                       = "footystats-delta-load"
   job_schedule                   = "35 */8 * * *"
-  job_paused                     = var.jobs_paused
+  job_paused                     = false
   topic_name                     = "footystats-delta-load"
   function_source_directory      = local.fn_dir
   shared_directory               = local.shared_dir
@@ -121,14 +121,14 @@ module "footystats-delta-load" {
 }
 
 module "footystats-get-league-list" {
-  source = "../scheduled-function"
+  source = "./modules/scheduled-function"
 
   function_name                         = "footystats_get_league_list"
   docker_repository                     = google_artifact_registry_repository.repository.id
   bucket_name                           = module.buckets.names["gcf"]
   job_name                              = "footystats-get-league-list"
   job_schedule                          = "0 23 * * 1"
-  job_paused                            = var.jobs_paused
+  job_paused                            = false
   topic_name                            = "footystats-get-league-list"
   function_source_directory             = local.fn_dir
   shared_directory                      = local.shared_dir
@@ -139,14 +139,14 @@ module "footystats-get-league-list" {
 }
 
 module "footystats-initial-load-matches" {
-  source = "../scheduled-function"
+  source = "./modules/scheduled-function"
 
   function_name                  = "footystats_publish_season_ids_initial"
   docker_repository              = google_artifact_registry_repository.repository.id
   bucket_name                    = module.buckets.names["gcf"]
   job_name                       = "footystats-initial-load-matches"
   job_schedule                   = "5 23 * * 1"
-  job_paused                     = var.jobs_paused
+  job_paused                     = false
   message_data                   = "matches"
   topic_name                     = "footystats-initial-load"
   function_source_directory      = local.fn_dir
@@ -159,7 +159,7 @@ module "footystats-initial-load-matches" {
 resource "google_cloud_scheduler_job" "footystats-initial-load-season" {
   name     = "footystats-initial-load-season"
   schedule = "15 23 * * 1"
-  paused   = var.jobs_paused
+  paused   = false
   region   = var.region
   project  = module.project.project_id
 
@@ -172,7 +172,7 @@ resource "google_cloud_scheduler_job" "footystats-initial-load-season" {
 resource "google_cloud_scheduler_job" "footystats-initial-load-tables" {
   name     = "footystats-initial-load-tables"
   schedule = "25 23 * * 1"
-  paused   = var.jobs_paused
+  paused   = false
   region   = var.region
   project  = module.project.project_id
 
@@ -185,7 +185,7 @@ resource "google_cloud_scheduler_job" "footystats-initial-load-tables" {
 resource "google_cloud_scheduler_job" "footystats-initial-load-teams" {
   name     = "footystats-initial-load-teams"
   schedule = "35 23 * * 1"
-  paused   = var.jobs_paused
+  paused   = false
   region   = var.region
   project  = module.project.project_id
 
@@ -196,7 +196,7 @@ resource "google_cloud_scheduler_job" "footystats-initial-load-teams" {
 }
 
 module "footystats-get-footystats" {
-  source = "../event-function"
+  source = "./modules/event-function"
 
   name                             = "footystats_get_data"
   docker_repository                = google_artifact_registry_repository.repository.id
@@ -221,7 +221,7 @@ module "footystats-get-footystats" {
 }
 
 module "footystats-transform-matches" {
-  source = "../event-function"
+  source = "./modules/event-function"
 
   name                  = "footystats_transform_matches"
   docker_repository     = google_artifact_registry_repository.repository.id
@@ -239,12 +239,12 @@ module "footystats-transform-matches" {
 }
 
 module "bigquery-footystats" {
-  source = "../bigquery"
+  source = "./modules/bigquery"
 
   dataset_id          = "footystats"
   location            = var.region
   project_id          = module.project.project_id
-  deletion_protection = var.deletion_protection
+  deletion_protection = true
   external_tables = {
     league_list = {
       schema        = file("${local.bq_schema}/footystats/league_list.json")
@@ -300,7 +300,7 @@ module "bigquery-footystats" {
   manual
  *****************************************/
 module "bigquery-manual" {
-  source = "../bigquery"
+  source = "./modules/bigquery"
 
   dataset_id = "manual"
   location   = var.region
@@ -323,14 +323,14 @@ module "bigquery-manual" {
   hkjc
  *****************************************/
 module "hkjc-get-odds" {
-  source = "../scheduled-function"
+  source = "./modules/scheduled-function"
 
   function_name                         = "hkjc_get_odds"
   docker_repository                     = google_artifact_registry_repository.repository.id
   bucket_name                           = module.buckets.names["gcf"]
   job_name                              = "hkjc-odds"
   job_schedule                          = "55 */8 * * *"
-  job_paused                            = var.jobs_paused
+  job_paused                            = false
   topic_name                            = "hkjc-odds"
   function_source_directory             = local.fn_dir
   shared_directory                      = local.shared_dir
@@ -344,14 +344,14 @@ module "hkjc-get-odds" {
 }
 
 module "hkjc-get-team-list" {
-  source = "../scheduled-function"
+  source = "./modules/scheduled-function"
 
   function_name                  = "hkjc_get_team_list"
   docker_repository              = google_artifact_registry_repository.repository.id
   bucket_name                    = module.buckets.names["gcf"]
   job_name                       = "hkjc-get-team-list"
   job_schedule                   = "30 23 * * *"
-  job_paused                     = var.jobs_paused
+  job_paused                     = false
   topic_name                     = "hkjc-team-list"
   function_source_directory      = local.fn_dir
   shared_directory               = local.shared_dir
@@ -361,14 +361,14 @@ module "hkjc-get-team-list" {
 }
 
 module "hkjc-get-results" {
-  source = "../scheduled-function"
+  source = "./modules/scheduled-function"
 
   function_name                  = "hkjc_get_results"
   docker_repository              = google_artifact_registry_repository.repository.id
   bucket_name                    = module.buckets.names["gcf"]
   job_name                       = "hkjc-get-results"
   job_schedule                   = "30 18 * * *"
-  job_paused                     = var.jobs_paused
+  job_paused                     = false
   topic_name                     = "hkjc-results"
   function_source_directory      = local.fn_dir
   shared_directory               = local.shared_dir
@@ -378,7 +378,7 @@ module "hkjc-get-results" {
 }
 
 module "bigquery-hkjc" {
-  source = "../bigquery"
+  source = "./modules/bigquery"
 
   dataset_id = "hkjc"
   location   = var.region
@@ -414,7 +414,7 @@ module "bigquery-hkjc" {
   master
  *****************************************/
 module "service-accounts" {
-  source = "../service-accounts"
+  source = "./modules/service-accounts"
 
   project_id = module.project.project_id
   roles = {
@@ -426,13 +426,13 @@ module "service-accounts" {
 }
 
 module "bigquery-master" {
-  source = "../bigquery"
+  source = "./modules/bigquery"
 
   dataset_id           = "master"
   service_account_name = module.service-accounts.emails["bigquery-scheduled-queries"]
   location             = var.region
   project_id           = module.project.project_id
-  deletion_protection  = var.deletion_protection
+  deletion_protection  = true
   tables = {
     leagues = file("${local.bq_schema}/master/leagues.json")
     teams   = file("${local.bq_schema}/master/teams.json")
@@ -459,21 +459,21 @@ module "bigquery-master" {
   solver
  *****************************************/
 module "pubsub-solver" {
-  source = "../pubsub"
+  source = "./modules/pubsub"
 
   topic      = "simulate-solver"
   project_id = module.project.project_id
 }
 
 module "solver-publish-messages" {
-  source = "../scheduled-function"
+  source = "./modules/scheduled-function"
 
   function_name                  = "solver_publish_messages"
   docker_repository              = google_artifact_registry_repository.repository.id
   bucket_name                    = module.buckets.names["gcf"]
   job_name                       = "solver"
   job_schedule                   = "45 */8 * * *"
-  job_paused                     = var.jobs_paused
+  job_paused                     = false
   topic_name                     = "solver"
   function_source_directory      = local.fn_dir
   shared_directory               = local.shared_dir
@@ -483,7 +483,7 @@ module "solver-publish-messages" {
 }
 
 module "solver" {
-  source = "../event-function"
+  source = "./modules/event-function"
 
   name                  = "solver"
   docker_repository     = google_artifact_registry_repository.repository.id
@@ -502,7 +502,7 @@ module "solver" {
 }
 
 module "bigquery-solver" {
-  source = "../bigquery"
+  source = "./modules/bigquery"
 
   dataset_id = "solver"
   location   = var.region
@@ -561,14 +561,14 @@ module "bigquery-solver" {
   simulation
  *****************************************/
 module "pubsub-simulate-tournament" {
-  source = "../pubsub"
+  source = "./modules/pubsub"
 
   topic      = "simulate-tournament"
   project_id = module.project.project_id
 }
 
 module "simulation-publish-message" {
-  source = "../event-function"
+  source = "./modules/event-function"
 
   name                  = "simulation_publish_messages"
   docker_repository     = google_artifact_registry_repository.repository.id
@@ -586,7 +586,7 @@ module "simulation-publish-message" {
 }
 
 module "simulate-tournament" {
-  source = "../event-function"
+  source = "./modules/event-function"
 
   name              = "simulate_tournament"
   docker_repository = google_artifact_registry_repository.repository.id
@@ -607,7 +607,7 @@ module "simulate-tournament" {
 }
 
 module "bigquery-simulation" {
-  source = "../bigquery"
+  source = "./modules/bigquery"
 
   dataset_id = "simulation"
   location   = var.region
@@ -687,7 +687,7 @@ module "bigquery-simulation" {
   functions
  *****************************************/
 module "bigquery-functions" {
-  source = "../bigquery"
+  source = "./modules/bigquery"
 
   dataset_id = "functions"
   location   = var.region
@@ -738,7 +738,7 @@ module "bigquery-functions" {
   operations
  *****************************************/
 module "bigquery-operations" {
-  source = "../bigquery"
+  source = "./modules/bigquery"
 
   dataset_id = "operations"
   location   = var.region
@@ -761,7 +761,7 @@ module "bigquery-operations" {
   outputs
  *****************************************/
 module "bigquery-outputs" {
-  source = "../bigquery"
+  source = "./modules/bigquery"
 
   dataset_id = "outputs"
   location   = var.region
@@ -812,7 +812,7 @@ resource "google_artifact_registry_repository" "web" {
 
 module "cloud-run-api" {
   count  = var.deploy_web_services ? 1 : 0
-  source = "../cloud-run"
+  source = "./modules/cloud-run"
 
   project_id = module.project.project_id
   region     = var.region
@@ -832,7 +832,7 @@ module "cloud-run-api" {
 
 module "cloud-run-web" {
   count  = var.deploy_web_services ? 1 : 0
-  source = "../cloud-run"
+  source = "./modules/cloud-run"
 
   project_id = module.project.project_id
   region     = var.region
