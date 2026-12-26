@@ -30,3 +30,18 @@ variable "bucket_force_destroy" {
   type    = bool
   default = false
 }
+
+variable "deploy_web_services" {
+  type    = bool
+  default = false
+}
+
+variable "api_image" {
+  type    = string
+  default = ""
+}
+
+variable "web_image" {
+  type    = string
+  default = ""
+}

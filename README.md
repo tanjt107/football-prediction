@@ -1,60 +1,78 @@
-# Multiplicative Rating Model for Football
+# Football Prediction Analytics (Dixon-Coles v2)
 
-## Introduction
-This model makes reference to the [course material](https://www.coursera.org/learn/mathematics-sport/lecture/nR8wd/8-4-multiplicative-rating-models-for-soccer) of Math behind Moneyball instructed by Professor Wayne Winston and FiveThirtyEight's [club soccer predictions](https://projects.fivethirtyeight.com/soccer-predictions). In the lecture, Professor used solver add-in in Excel for calculation, which takes a long time in finding solutions. To speed up the process, this python script uses a solver from `pulp` which is much times faster in some cases.
+End-to-end football rating, match prediction, and tournament Monte Carlo simulation platform on GCP, with a FastAPI + React web dashboard.
 
-## Result
-[Hong Kong Football Prediction (in Traditional Chinese)](https://docs.google.com/spreadsheets/d/1mlWjjkJEDogGUujwi0ShMBhc36J1-il67fTG8ldaZqg/)
+## Architecture
 
-## Methodology
-The expected goals for home team and away team are calculated as follows:
+- **Data Pipeline (GCP Cloud Functions + GCS + BigQuery)**: Ingests FootyStats match/xG data and HKJC odds/results, maintains `master` teams/leagues, and exposes analytics views in BigQuery (`outputs.*`).
+- **Statistical Model (`src/shared/model/`)**: L2-regularized **Dixon-Coles multiplicative Poisson MLE** (`scipy.optimize` L-BFGS-B):
+  - Expected goals: $\lambda_H = \exp(\mu + h \cdot \mathbb{1}_{\text{home}} + \alpha_H + \delta_A)$, $\lambda_A = \exp(\mu + \alpha_A + \delta_H)$
+  - Time-decayed match weights (exponential half-life) and neutral-venue support (`no_home_away`).
+  - Dixon-Coles low-score correlation parameter $\rho$ for 0-0, 1-0, 0-1, 1-1 scorelines.
+  - Scoreline grid evaluated up to 12 goals per team (mirrored in BigQuery JS UDF `functions.matchProbs`).
+  - Goal adjustment blends late-goal-adjusted goals with FootyStats xG.
+- **Tournament Simulation (`src/function/simulate_tournament/`)**: 10,000 Monte Carlo runs per competition using exact Dixon-Coles scoreline sampling and tiebreakers.
+- **Public Analytics API (`src/api/`)**: Read-only FastAPI service querying BigQuery (`outputs.*`, `solver.*`, `simulation.*`) with a 20-minute TTL cache and `MOCK_DATA` mode for local development.
+- **Web Dashboard (`src/web/`)**: React + Vite + TypeScript + Tailwind CSS v4 (English / 繁體中文, Dark / Light mode) covering Schedule, Results, Rankings, and Simulations.
+- **Infrastructure (`infrastructure/`)**: Shared Terraform stack (`modules/stack`) for `production` and `development`, bundling `src/shared/` into Cloud Functions and managing Cloud Run (`football-api`, `football-web`).
+
+## Repository Layout
+
+```text
+src/
+  shared/        Shared GCP helpers & Dixon-Coles model (solver.py, probs.py)
+  function/      Cloud Functions (FootyStats, HKJC, solver, tournament simulator)
+  bigquery/      External table schemas, SQL views, TVFs, JS UDF (matchProbs.js)
+  api/           Read-only FastAPI backend + standalone SQL queries
+  web/           React + TypeScript frontend + Nginx production container
+infrastructure/  Terraform modules (stack, cloud-run, event-function, bigquery, ...)
+tests/           Pytest suite (model, simulation, BigQuery UDF parity, API)
 ```
-home_team_forecasted_goals = average_goals + home_advantage + home_team_offensive_rating + away_team_defensive_rating
-away_team_forecasted_goals = average_goals - home_advantage + away_team_offensive_rating + home_team_defensive_rating
+
+## Local Development
+
+### 1. Run Unit Tests
+
+```bash
+python -m pytest -v tests
 ```
-And the solver finds the best values for each rating by minimising the following function:
+
+### 2. Run API + Web Dashboard Locally (Mock Data)
+
+Terminal 1 (FastAPI):
+```powershell
+$env:MOCK_DATA = "true"
+$env:PYTHONPATH = "src/api"
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
 ```
-objective_function = abs(home_team_forecasted_goals - home_team_adjusted_goals) + abs(away_team_forecasted_goals - awya_team_adjusted_goals)
+*(To query live BigQuery instead, omit `MOCK_DATA`, set `GCP_PROJECT=football-prediction-prod`, and run `gcloud auth application-default login`.)*
+
+Terminal 2 (React):
+```powershell
+npm --prefix src/web install
+npm --prefix src/web run dev
 ```
-A 0.35 offensive rating means the team is expected to score 0.35 more goal and a 0.35 defensive rating means the team is expected to concede 0.35 more goal compared to an average team.
 
-Unlike the 
-[Elo rating system](https://en.wikipedia.org/wiki/Elo_rating_system), a team rating does not necessarily improve whenever it wins a match. If the team performs worse than the model expected, its ratings can decline.
+Open `http://localhost:5173`.
 
-In addition, recent matches are given more weight to reflect a team's recent performance.
+## Cloud Run Deployment
 
-## Adjusting Goals
-Soccer is a tricky sport to model because there are so few goals scored in each match. The final result may not reflect the performance of each team well. To migrate the randomness and estimate team ratings better, two metrics are used in the calculation using in-depth match stats from [Footy Stats API](https://docs.footystats.org/):
-
-1. For *adjusted goals*, goals scored late by a leading team may not be important. Using `goal_timings` columns, the value of a goal by a leading team decreases linearly after the 70th minute. A goal in the 90th minute or later only worths 0.5 goals in the calculation.
-
-2. For [*expected goals*](https://youtu.be/w7zPZsLGK18), `xg` columns (if available) are used.
-
-The average of the above two metrics is used as `forecasted goals` in the calculation.
-
-
-## Simulating Matches
-Poisson distributions are used here.
-
-## Team Rating
-To calculate team rating, the expected goal to score and expected goal concede of each team against an average team in the model can be calculated using the same formula above. The percentage of possible points against an average team is the team rating. For example, if a team is forecast to have a 50% probability to win (scoring three points), 25% to draw (scoring one point), 25% to lose (scoring no points) against an average team. The team rating of the team is:
-```
-(0.50 * 3 + 0.25 * 1 + 0.25 * 0)/3 = 58.3
-```
-From the formulae, the distribution of team ratings is not linear. Below is a general guideline from [ESPN](https://www.espn.com/world-cup/story/_/id/4447078/ce/us/guide-espn-spi-ratings):
-
-Rating | Strength
---- | ---
-85-100 | Elite
-80-84 | Very Strong
-75-79 | Strong
-70-74| Good
-60-69| Competitive
-50-59| Marginal
-25-49| Weak
-0-24| Very Weak
-
-Theoretically, a team with a rating of 100 would win every other team, while a team with a rating of 0 would lose to every other team in the model.
-
-## Simulating Seasons Using Monte Carlo Method
-To be updated.
+1. **Create Artifact Registry (`web-apps`) & sync data pipeline**:
+   ```bash
+   cd infrastructure/production
+   terraform init
+   terraform plan
+   terraform apply
+   ```
+2. **Build & push API and Web container images** (from repo root):
+   ```bash
+   REGISTRY=$(terraform -chdir=infrastructure/production output -raw web_artifact_registry)
+   gcloud builds submit --tag "$REGISTRY/football-api:latest" --file src/api/Dockerfile .
+   gcloud builds submit --tag "$REGISTRY/football-web:latest" --file src/web/Dockerfile .
+   ```
+3. **Deploy Cloud Run services**:
+   ```bash
+   cd infrastructure/production
+   terraform apply -var="deploy_web_services=true"
+   ```
+   `football-web` (Nginx) automatically reverse-proxies `/api/*` to `football-api`'s Cloud Run URL.

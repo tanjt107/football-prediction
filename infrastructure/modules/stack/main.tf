@@ -799,3 +799,47 @@ module "bigquery-outputs" {
     module.bigquery-simulation.external_tables
   ]
 }
+
+/*****************************************
+  web & api (Cloud Run)
+ *****************************************/
+resource "google_artifact_registry_repository" "web" {
+  repository_id = "web-apps"
+  format        = "DOCKER"
+  location      = var.region
+  project       = module.project.project_id
+}
+
+module "cloud-run-api" {
+  count  = var.deploy_web_services ? 1 : 0
+  source = "../cloud-run"
+
+  project_id = module.project.project_id
+  region     = var.region
+  name       = "football-api"
+  image      = var.api_image != "" ? var.api_image : "${var.region}-docker.pkg.dev/${module.project.project_id}/${google_artifact_registry_repository.web.repository_id}/football-api:latest"
+  memory     = "512Mi"
+  env_vars = {
+    GCP_PROJECT       = module.project.project_id
+    CACHE_TTL_SECONDS = "1200"
+  }
+  service_account_roles = [
+    "roles/bigquery.jobUser",
+    "roles/bigquery.dataViewer",
+    "roles/storage.objectViewer",
+  ]
+}
+
+module "cloud-run-web" {
+  count  = var.deploy_web_services ? 1 : 0
+  source = "../cloud-run"
+
+  project_id = module.project.project_id
+  region     = var.region
+  name       = "football-web"
+  image      = var.web_image != "" ? var.web_image : "${var.region}-docker.pkg.dev/${module.project.project_id}/${google_artifact_registry_repository.web.repository_id}/football-web:latest"
+  memory     = "256Mi"
+  env_vars = {
+    API_UPSTREAM = module.cloud-run-api[0].uri
+  }
+}

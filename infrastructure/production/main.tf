@@ -8,4 +8,7 @@ module "stack" {
   jobs_paused          = false
   deletion_protection  = true
   bucket_force_destroy = false
+  deploy_web_services  = var.deploy_web_services
+  api_image            = var.api_image
+  web_image            = var.web_image
 }
