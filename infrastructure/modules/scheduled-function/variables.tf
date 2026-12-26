@@ -79,6 +79,12 @@ variable "function_source_directory" {
   type        = string
 }
 
+variable "shared_directory" {
+  description = "Optional shared Python directory bundled into the function archive."
+  type        = string
+  default     = ""
+}
+
 variable "job_name" {
   description = "The name of the scheduled job to run."
   type        = string

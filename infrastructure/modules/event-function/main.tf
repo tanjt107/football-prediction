@@ -1,7 +1,38 @@
+locals {
+  fn_files = [
+    for f in fileset("${var.source_directory}/${var.name}", "**") : f
+    if !strcontains(f, "__pycache__") && !endswith(f, ".pyc")
+  ]
+  gcp_files = var.shared_directory != "" ? fileset("${var.shared_directory}/gcp", "*.py") : toset([])
+}
+
 data "archive_file" "file" {
   type        = "zip"
   output_path = "${var.source_directory}/${var.name}.zip"
-  source_dir  = "${var.source_directory}/${var.name}"
+
+  dynamic "source" {
+    for_each = toset(local.fn_files)
+    content {
+      content  = file("${var.source_directory}/${var.name}/${source.value}")
+      filename = source.value
+    }
+  }
+
+  dynamic "source" {
+    for_each = local.gcp_files
+    content {
+      content  = file("${var.shared_directory}/gcp/${source.value}")
+      filename = "gcp/${source.value}"
+    }
+  }
+
+  dynamic "source" {
+    for_each = toset(var.shared_model_files)
+    content {
+      content  = file("${var.shared_directory}/model/${source.value}")
+      filename = "model/${source.value}"
+    }
+  }
 }
 
 resource "google_storage_bucket_object" "object" {

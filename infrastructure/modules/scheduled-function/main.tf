@@ -37,6 +37,7 @@ module "function" {
   topic_name                   = module.pubsub.id
   event_trigger_failure_policy = var.function_event_trigger_failure_policy
   source_directory             = var.function_source_directory
+  shared_directory             = var.shared_directory
   region                       = var.region
   project_id                   = var.project_id
 }

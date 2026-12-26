@@ -96,6 +96,18 @@ variable "source_directory" {
   type        = string
 }
 
+variable "shared_directory" {
+  description = "Optional shared Python directory whose gcp/ and selected model/ files are bundled into the archive."
+  type        = string
+  default     = ""
+}
+
+variable "shared_model_files" {
+  description = "Filenames inside shared_directory/model to include in the function archive."
+  type        = list(string)
+  default     = []
+}
+
 variable "region" {
   description = "The region in which resources will be applied."
   type        = string
