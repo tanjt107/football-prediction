@@ -7,3 +7,8 @@ credentials
 .venv
 tmp
 __pycache__
+node_modules
+dist
+*.tsbuildinfo
+.env
+.env.local
