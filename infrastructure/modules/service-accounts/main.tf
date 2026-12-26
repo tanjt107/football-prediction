@@ -18,9 +18,9 @@ locals {
   ]) : pair.key => pair.value }
 }
 
-resource "google_project_iam_binding" "service_account_roles" {
+resource "google_project_iam_member" "service_account_roles" {
   for_each = local.project_roles
   role     = each.value.role
-  members  = ["serviceAccount:${google_service_account.service_accounts[each.value.sa].email}"]
+  member   = "serviceAccount:${google_service_account.service_accounts[each.value.sa].email}"
   project  = var.project_id
 }

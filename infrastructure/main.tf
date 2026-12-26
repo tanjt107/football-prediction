@@ -1,10 +1,11 @@
 locals {
-  assets_dir = "../assets"
-  creds_dir  = "../credentials"
-  fn_dir     = "../src/function"
-  shared_dir = "../src/shared"
-  bq_schema  = "../src/bigquery/schema"
-  bq_sql     = "../src/bigquery/sql"
+  assets_dir   = "../assets"
+  creds_dir    = "../credentials"
+  fn_dir       = "../src/function"
+  shared_dir   = "../src/shared"
+  bq_schema    = "../src/bigquery/schema"
+  bq_sql       = "../src/bigquery/sql"
+  web_registry = "${var.region}-docker.pkg.dev/${module.project.project_id}/${google_artifact_registry_repository.web.repository_id}"
 }
 
 module "project" {
@@ -32,13 +33,25 @@ module "project" {
   }
 }
 
+data "google_client_openid_userinfo" "me" {}
+
+resource "google_project_iam_member" "terraform_storage_admin" {
+  project = module.project.project_id
+  role    = "roles/storage.admin"
+  member  = endswith(data.google_client_openid_userinfo.me.email, ".gserviceaccount.com") ? "serviceAccount:${data.google_client_openid_userinfo.me.email}" : "user:${data.google_client_openid_userinfo.me.email}"
+}
+
+resource "time_sleep" "wait_iam" {
+  depends_on      = [google_project_iam_member.terraform_storage_admin]
+  create_duration = "90s"
+}
+
 module "buckets" {
   source = "./modules/storage"
 
-  suffix        = "${module.project.project_number}-${var.region}"
-  location      = var.region
-  project_id    = module.project.project_id
-  force_destroy = false
+  suffix     = "${module.project.project_number}-${var.region}"
+  location   = var.region
+  project_id = module.project.project_id
   names = [
     "footystats-league-list",
     "footystats-matches",
@@ -55,27 +68,10 @@ module "buckets" {
     "gcf"
   ]
   files = {
-    manual = [
-      "${local.assets_dir}/leagues.csv",
-      "${local.assets_dir}/teams.csv",
-      "${local.assets_dir}/simulation/Asia AFC Champions League.json",
-      "${local.assets_dir}/simulation/Asia AFC Cup.json",
-      "${local.assets_dir}/simulation/China China League One.json",
-      "${local.assets_dir}/simulation/China Chinese Super League.json",
-      "${local.assets_dir}/simulation/England Championship.json",
-      "${local.assets_dir}/simulation/England Premier League.json",
-      "${local.assets_dir}/simulation/Europe UEFA Champions League.json",
-      "${local.assets_dir}/simulation/France Ligue 1.json",
-      "${local.assets_dir}/simulation/Germany Bundesliga.json",
-      "${local.assets_dir}/simulation/Hong Kong Hong Kong Premier League.json",
-      "${local.assets_dir}/simulation/International Asian Cup Qualification.json",
-      "${local.assets_dir}/simulation/International FIFA Club World Cup.json",
-      "${local.assets_dir}/simulation/International WC Qualification Asia.json",
-      "${local.assets_dir}/simulation/International World Cup.json",
-      "${local.assets_dir}/simulation/Italy Serie A.json",
-      "${local.assets_dir}/simulation/Japan J1 League.json",
-      "${local.assets_dir}/simulation/Spain La Liga.json",
-    ]
+    manual = concat(
+      ["${local.assets_dir}/leagues.csv", "${local.assets_dir}/teams.csv"],
+      [for f in sort(fileset("${local.assets_dir}/simulation", "*.json")) : "${local.assets_dir}/simulation/${f}"]
+    )
   }
 }
 
@@ -111,7 +107,6 @@ module "footystats-delta-load" {
   bucket_name                    = module.buckets.names["gcf"]
   job_name                       = "footystats-delta-load"
   job_schedule                   = "35 */8 * * *"
-  job_paused                     = false
   topic_name                     = "footystats-delta-load"
   function_source_directory      = local.fn_dir
   shared_directory               = local.shared_dir
@@ -128,7 +123,6 @@ module "footystats-get-league-list" {
   bucket_name                           = module.buckets.names["gcf"]
   job_name                              = "footystats-get-league-list"
   job_schedule                          = "0 23 * * 1"
-  job_paused                            = false
   topic_name                            = "footystats-get-league-list"
   function_source_directory             = local.fn_dir
   shared_directory                      = local.shared_dir
@@ -146,7 +140,6 @@ module "footystats-initial-load-matches" {
   bucket_name                    = module.buckets.names["gcf"]
   job_name                       = "footystats-initial-load-matches"
   job_schedule                   = "5 23 * * 1"
-  job_paused                     = false
   message_data                   = "matches"
   topic_name                     = "footystats-initial-load"
   function_source_directory      = local.fn_dir
@@ -159,7 +152,6 @@ module "footystats-initial-load-matches" {
 resource "google_cloud_scheduler_job" "footystats-initial-load-season" {
   name     = "footystats-initial-load-season"
   schedule = "15 23 * * 1"
-  paused   = false
   region   = var.region
   project  = module.project.project_id
 
@@ -172,7 +164,6 @@ resource "google_cloud_scheduler_job" "footystats-initial-load-season" {
 resource "google_cloud_scheduler_job" "footystats-initial-load-tables" {
   name     = "footystats-initial-load-tables"
   schedule = "25 23 * * 1"
-  paused   = false
   region   = var.region
   project  = module.project.project_id
 
@@ -185,7 +176,6 @@ resource "google_cloud_scheduler_job" "footystats-initial-load-tables" {
 resource "google_cloud_scheduler_job" "footystats-initial-load-teams" {
   name     = "footystats-initial-load-teams"
   schedule = "35 23 * * 1"
-  paused   = false
   region   = var.region
   project  = module.project.project_id
 
@@ -241,47 +231,32 @@ module "footystats-transform-matches" {
 module "bigquery-footystats" {
   source = "./modules/bigquery"
 
-  dataset_id          = "footystats"
-  location            = var.region
-  project_id          = module.project.project_id
-  deletion_protection = true
-  external_tables = {
-    league_list = {
-      schema        = file("${local.bq_schema}/footystats/league_list.json")
-      source_format = "NEWLINE_DELIMITED_JSON"
-      source_uris   = ["${module.buckets.urls["footystats-league-list"]}/league_list.json"]
+  dataset_id = "footystats"
+  location   = var.region
+  project_id = module.project.project_id
+  external_tables = merge(
+    {
+      league_list = {
+        schema        = file("${local.bq_schema}/footystats/league_list.json")
+        source_format = "NEWLINE_DELIMITED_JSON"
+        source_uris   = ["${module.buckets.urls["footystats-league-list"]}/league_list.json"]
+      }
+    },
+    {
+      for name, cfg in {
+        matches             = { bucket = "footystats-matches", file = "matches.json" }
+        matches_transformed = { bucket = "footystats-matches-transformed", file = "matches.json" }
+        seasons             = { bucket = "footystats-seasons", file = "season.json" }
+        tables              = { bucket = "footystats-tables", file = "tables.json" }
+        teams               = { bucket = "footystats-teams", file = "teams.json" }
+      } : name => {
+        schema                    = file("${local.bq_schema}/footystats/${name}.json")
+        source_format             = "NEWLINE_DELIMITED_JSON"
+        source_uris               = ["${module.buckets.urls[cfg.bucket]}/*/${cfg.file}"]
+        hive_partitioning_options = { source_uri_prefix = "${module.buckets.urls[cfg.bucket]}/{_COUNTRY:STRING}/{_NAME:STRING}/{_YEAR:STRING}/{_SEASON_ID:INTEGER}" }
+      }
     }
-    matches = {
-      schema                    = file("${local.bq_schema}/footystats/matches.json")
-      source_format             = "NEWLINE_DELIMITED_JSON"
-      source_uris               = ["${module.buckets.urls["footystats-matches"]}/*/matches.json"]
-      hive_partitioning_options = { source_uri_prefix = "${module.buckets.urls["footystats-matches"]}/{_COUNTRY:STRING}/{_NAME:STRING}/{_YEAR:STRING}/{_SEASON_ID:INTEGER}" }
-    }
-    matches_transformed = {
-      schema                    = file("${local.bq_schema}/footystats/matches_transformed.json")
-      source_format             = "NEWLINE_DELIMITED_JSON"
-      source_uris               = ["${module.buckets.urls["footystats-matches-transformed"]}/*/matches.json"]
-      hive_partitioning_options = { source_uri_prefix = "${module.buckets.urls["footystats-matches-transformed"]}/{_COUNTRY:STRING}/{_NAME:STRING}/{_YEAR:STRING}/{_SEASON_ID:INTEGER}" }
-    }
-    seasons = {
-      schema                    = file("${local.bq_schema}/footystats/seasons.json")
-      source_format             = "NEWLINE_DELIMITED_JSON"
-      source_uris               = ["${module.buckets.urls["footystats-seasons"]}/*/season.json"]
-      hive_partitioning_options = { source_uri_prefix = "${module.buckets.urls["footystats-seasons"]}/{_COUNTRY:STRING}/{_NAME:STRING}/{_YEAR:STRING}/{_SEASON_ID:INTEGER}" }
-    }
-    tables = {
-      schema                    = file("${local.bq_schema}/footystats/tables.json")
-      source_format             = "NEWLINE_DELIMITED_JSON"
-      source_uris               = ["${module.buckets.urls["footystats-tables"]}/*/tables.json"]
-      hive_partitioning_options = { source_uri_prefix = "${module.buckets.urls["footystats-tables"]}/{_COUNTRY:STRING}/{_NAME:STRING}/{_YEAR:STRING}/{_SEASON_ID:INTEGER}" }
-    }
-    teams = {
-      schema                    = file("${local.bq_schema}/footystats/teams.json")
-      source_format             = "NEWLINE_DELIMITED_JSON"
-      source_uris               = ["${module.buckets.urls["footystats-teams"]}/*/teams.json"]
-      hive_partitioning_options = { source_uri_prefix = "${module.buckets.urls["footystats-teams"]}/{_COUNTRY:STRING}/{_NAME:STRING}/{_YEAR:STRING}/{_SEASON_ID:INTEGER}" }
-    }
-  }
+  )
   routines = {
     get_season_id_delta = {
       definition_body = templatefile("${local.bq_sql}/footystats/get_season_id_delta.sql", { project_id = module.project.project_id })
@@ -294,6 +269,7 @@ module "bigquery-footystats" {
       language        = "SQL"
     }
   }
+  depends_on = [time_sleep.wait_iam]
 }
 
 /*****************************************
@@ -317,6 +293,7 @@ module "bigquery-manual" {
       source_uris   = ["${module.buckets.urls["manual"]}/leagues.csv"]
     }
   }
+  depends_on = [time_sleep.wait_iam]
 }
 
 /*****************************************
@@ -330,7 +307,6 @@ module "hkjc-get-odds" {
   bucket_name                           = module.buckets.names["gcf"]
   job_name                              = "hkjc-odds"
   job_schedule                          = "55 */8 * * *"
-  job_paused                            = false
   topic_name                            = "hkjc-odds"
   function_source_directory             = local.fn_dir
   shared_directory                      = local.shared_dir
@@ -351,7 +327,6 @@ module "hkjc-get-team-list" {
   bucket_name                    = module.buckets.names["gcf"]
   job_name                       = "hkjc-get-team-list"
   job_schedule                   = "30 23 * * *"
-  job_paused                     = false
   topic_name                     = "hkjc-team-list"
   function_source_directory      = local.fn_dir
   shared_directory               = local.shared_dir
@@ -368,7 +343,6 @@ module "hkjc-get-results" {
   bucket_name                    = module.buckets.names["gcf"]
   job_name                       = "hkjc-get-results"
   job_schedule                   = "30 18 * * *"
-  job_paused                     = false
   topic_name                     = "hkjc-results"
   function_source_directory      = local.fn_dir
   shared_directory               = local.shared_dir
@@ -403,11 +377,10 @@ module "bigquery-hkjc" {
     }
   }
   views = {
-    odds_clean  = file("${local.bq_sql}/hkjc/odds_clean.sql")
-    odds_latest = file("${local.bq_sql}/hkjc/odds_latest.sql")
-    odds_today  = file("${local.bq_sql}/hkjc/odds_today.sql")
-    scores      = file("${local.bq_sql}/hkjc/scores.sql")
+    for name in ["odds_clean", "odds_latest", "odds_today", "scores"] :
+    name => file("${local.bq_sql}/hkjc/${name}.sql")
   }
+  depends_on = [time_sleep.wait_iam]
 }
 
 /*****************************************
@@ -432,7 +405,6 @@ module "bigquery-master" {
   service_account_name = module.service-accounts.emails["bigquery-scheduled-queries"]
   location             = var.region
   project_id           = module.project.project_id
-  deletion_protection  = true
   tables = {
     leagues = file("${local.bq_schema}/master/leagues.json")
     teams   = file("${local.bq_schema}/master/teams.json")
@@ -473,7 +445,6 @@ module "solver-publish-messages" {
   bucket_name                    = module.buckets.names["gcf"]
   job_name                       = "solver"
   job_schedule                   = "45 */8 * * *"
-  job_paused                     = false
   topic_name                     = "solver"
   function_source_directory      = local.fn_dir
   shared_directory               = local.shared_dir
@@ -544,14 +515,12 @@ module "bigquery-solver" {
     }
   }
   views = {
-    leagues_latest  = file("${local.bq_sql}/solver/leagues_latest.sql")
-    teams_7d        = file("${local.bq_sql}/solver/teams_7d.sql")
-    teams_latest    = file("${local.bq_sql}/solver/teams_latest.sql")
-    team_ratings_7d = file("${local.bq_sql}/solver/team_ratings_7d.sql")
-    team_ratings    = file("${local.bq_sql}/solver/team_ratings.sql")
+    for name in ["leagues_latest", "teams_7d", "teams_latest", "team_ratings_7d", "team_ratings"] :
+    name => file("${local.bq_sql}/solver/${name}.sql")
   }
 
   depends_on = [
+    time_sleep.wait_iam,
     module.bigquery-master.native_tables,
     module.bigquery-functions.routines,
   ]
@@ -680,7 +649,7 @@ module "bigquery-simulation" {
   views = {
     leagues_latest = file("${local.bq_sql}/simulation/leagues_latest.sql")
   }
-  depends_on = [module.bigquery-master.tables]
+  depends_on = [time_sleep.wait_iam, module.bigquery-master.native_tables]
 }
 
 /*****************************************
@@ -744,11 +713,10 @@ module "bigquery-operations" {
   location   = var.region
   project_id = module.project.project_id
   views = {
-    get_daily_suggestions = file("${local.bq_sql}/operations/get_daily_suggestions.sql")
-    get_kelly_ratio       = file("${local.bq_sql}/operations/get_kelly_ratio.sql")
-    map_hkjc_team_list    = file("${local.bq_sql}/operations/map_hkjc_team_list.sql")
-    map_hkjc_teams        = file("${local.bq_sql}/operations/map_hkjc_teams.sql")
-    map_hkjc_tournaments  = file("${local.bq_sql}/operations/map_hkjc_tournaments.sql")
+    for name in [
+      "get_daily_suggestions", "get_kelly_ratio",
+      "map_hkjc_team_list", "map_hkjc_teams", "map_hkjc_tournaments",
+    ] : name => file("${local.bq_sql}/operations/${name}.sql")
   }
   depends_on = [
     module.bigquery-hkjc.views,
@@ -767,29 +735,17 @@ module "bigquery-outputs" {
   location   = var.region
   project_id = module.project.project_id
   views = {
-    results                    = file("${local.bq_sql}/outputs/results.sql")
-    schedule                   = file("${local.bq_sql}/outputs/schedule.sql")
-    simulation_acl2_gs         = file("${local.bq_sql}/outputs/simulation_acl2_gs.sql")
-    simulation_acle_gs         = file("${local.bq_sql}/outputs/simulation_acle_gs.sql")
-    simulation_acq             = file("${local.bq_sql}/outputs/simulation_acq.sql")
-    simulation_bun             = file("${local.bq_sql}/outputs/simulation_bun.sql")
-    simulation_cl1             = file("${local.bq_sql}/outputs/simulation_cl1.sql")
-    simulation_csl             = file("${local.bq_sql}/outputs/simulation_csl.sql")
-    simulation_cwc_gs          = file("${local.bq_sql}/outputs/simulation_cwc_gs.sql")
-    simulation_cwc_ko          = file("${local.bq_sql}/outputs/simulation_cwc_ko.sql")
-    simulation_ed1             = file("${local.bq_sql}/outputs/simulation_ed1.sql")
-    simulation_epl             = file("${local.bq_sql}/outputs/simulation_epl.sql")
-    simulation_hkpl            = file("${local.bq_sql}/outputs/simulation_hkpl.sql")
-    simulation_j1              = file("${local.bq_sql}/outputs/simulation_j1.sql")
-    simulation_li1             = file("${local.bq_sql}/outputs/simulation_li1.sql")
-    simulation_ll              = file("${local.bq_sql}/outputs/simulation_ll.sql")
-    simulation_sea             = file("${local.bq_sql}/outputs/simulation_sea.sql")
-    simulation_ucl_gs          = file("${local.bq_sql}/outputs/simulation_ucl_gs.sql")
-    simulation_ucl_ko          = file("${local.bq_sql}/outputs/simulation_ucl_ko.sql")
-    simulation_wc_gs           = file("${local.bq_sql}/outputs/simulation_wc_gs.sql")
-    simulation_wcq_r3          = file("${local.bq_sql}/outputs/simulation_wcq_r3.sql")
-    team_ratings_club          = file("${local.bq_sql}/outputs/team_ratings_club.sql")
-    team_ratings_international = file("${local.bq_sql}/outputs/team_ratings_international.sql")
+    for name in [
+      "results", "schedule",
+      "simulation_acl2_gs", "simulation_acle_gs", "simulation_acq",
+      "simulation_bun", "simulation_cl1", "simulation_csl",
+      "simulation_cwc_gs", "simulation_cwc_ko", "simulation_ed1",
+      "simulation_epl", "simulation_hkpl", "simulation_j1",
+      "simulation_li1", "simulation_ll", "simulation_sea",
+      "simulation_ucl_gs", "simulation_ucl_ko", "simulation_wc_gs",
+      "simulation_wcq_r3",
+      "team_ratings_club", "team_ratings_international",
+    ] : name => file("${local.bq_sql}/outputs/${name}.sql")
   }
 
   depends_on = [
@@ -817,7 +773,7 @@ module "cloud-run-api" {
   project_id = module.project.project_id
   region     = var.region
   name       = "football-api"
-  image      = var.api_image != "" ? var.api_image : "${var.region}-docker.pkg.dev/${module.project.project_id}/${google_artifact_registry_repository.web.repository_id}/football-api:latest"
+  image      = var.api_image != "" ? var.api_image : "${local.web_registry}/football-api:latest"
   memory     = "512Mi"
   env_vars = {
     GCP_PROJECT       = module.project.project_id
@@ -837,7 +793,7 @@ module "cloud-run-web" {
   project_id = module.project.project_id
   region     = var.region
   name       = "football-web"
-  image      = var.web_image != "" ? var.web_image : "${var.region}-docker.pkg.dev/${module.project.project_id}/${google_artifact_registry_repository.web.repository_id}/football-web:latest"
+  image      = var.web_image != "" ? var.web_image : "${local.web_registry}/football-web:latest"
   memory     = "256Mi"
   env_vars = {
     API_UPSTREAM = module.cloud-run-api[0].uri

@@ -3,7 +3,7 @@ output "project_id" {
 }
 
 output "web_artifact_registry" {
-  value = "${var.region}-docker.pkg.dev/${module.project.project_id}/${google_artifact_registry_repository.web.repository_id}"
+  value = local.web_registry
 }
 
 output "api_url" {
