@@ -1,6 +1,11 @@
 WITH matches AS (
   SELECT
-    functions.matchProbs(avg_goal + league_solver.home_adv * odds_latest.home_adv + home_solver.offence + away_solver.defence, avg_goal - league_solver.home_adv * odds_latest.home_adv + away_solver.offence + home_solver.defence, handicap) AS hdc_probs,
+    functions.matchProbs(
+      EXP(GREATEST(LEAST(avg_goal + league_solver.home_adv * odds_latest.home_adv + home_solver.offence + away_solver.defence, 2.5), -3.0)),
+      EXP(GREATEST(LEAST(avg_goal - league_solver.home_adv * odds_latest.home_adv + away_solver.offence + home_solver.defence, 2.5), -3.0)),
+      handicap,
+      COALESCE(league_solver.rho, 0.0)
+    ) AS hdc_probs,
     HDC_H,
     HDC_A,
     CAST(SPLIT(handicap, '/')[0] AS FLOAT64) AS HG1,

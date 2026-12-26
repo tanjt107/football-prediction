@@ -14,6 +14,7 @@ class Groups:
     h2h: bool = False
     leg: int = 2
     advance_to: str | dict[str, int] | None = None
+    rho: float = 0.0
 
     def __post_init__(self):
         self.matches = self.matches or []
@@ -28,6 +29,7 @@ class Groups:
                 group_matches[name],
                 self.h2h,
                 self.leg,
+                rho=self.rho,
             )
             for name, teams in self.groups.items()
         ]

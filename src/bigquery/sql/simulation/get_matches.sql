@@ -4,7 +4,8 @@ SELECT
     awayId,
     status,
     homeGoalCount,
-    awayGoalCount
+    awayGoalCount,
+    COALESCE(matches.no_home_away, 0) AS no_home_away
 FROM ${project_id}.footystats.matches
 JOIN ${project_id}.master.leagues ON matches._SEASON_ID = leagues.latest_season_id
 JOIN ${project_id}.footystats.tables USING (_SEASON_ID)

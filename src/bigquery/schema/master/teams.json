@@ -5,6 +5,11 @@
         "mode": "NULLABLE"
     },
     {
+        "name": "name_en",
+        "type": "STRING",
+        "mode": "NULLABLE"
+    },
+    {
         "name": "country",
         "type": "STRING",
         "mode": "NULLABLE"

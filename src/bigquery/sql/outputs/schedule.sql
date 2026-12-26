@@ -107,8 +107,9 @@ WITH
   exp_goals AS (
   SELECT
     match_id,
-    GREATEST(avg_goal + leagues_latest.home_adv * matches.home_adv + home_solver.offence + away_solver.defence, 0.2) AS home_exp,
-    GREATEST(avg_goal - leagues_latest.home_adv * matches.home_adv + away_solver.offence + home_solver.defence, 0.2) AS away_exp
+    EXP(GREATEST(LEAST(avg_goal + leagues_latest.home_adv * matches.home_adv + home_solver.offence + away_solver.defence, 2.5), -3.0)) AS home_exp,
+    EXP(GREATEST(LEAST(avg_goal - leagues_latest.home_adv * matches.home_adv + away_solver.offence + home_solver.defence, 2.5), -3.0)) AS away_exp,
+    COALESCE(leagues_latest.rho, 0.0) AS rho
   FROM matches
   JOIN `solver.teams_latest` home_solver ON matches.home_solver_id = home_solver.id
     AND matches.home_type = home_solver._TYPE
@@ -123,8 +124,8 @@ WITH
     match_id,
     home_exp,
     away_exp,
-    functions.matchProbs(home_exp, away_exp, '0') AS had_probs
-  FROM exp_goals 
+    functions.matchProbs(home_exp, away_exp, '0', rho) AS had_probs
+  FROM exp_goals
   )
 
 SELECT

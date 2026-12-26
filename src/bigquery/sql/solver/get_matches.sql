@@ -13,7 +13,10 @@ WITH matches AS (
     AS cut_off_year,
     date_unix,
     home_avg,
-    away_avg
+    away_avg,
+    COALESCE(matches.no_home_away, 0) AS no_home_away,
+    matches.homeGoalCount AS home_goal_count,
+    matches.awayGoalCount AS away_goal_count
   FROM ${project_id}.footystats.matches
   JOIN `${project_id}.master.teams` home_teams ON matches.homeID = home_teams.footystats_id
   JOIN `${project_id}.master.teams` away_teams ON matches.awayID = away_teams.footystats_id
@@ -45,6 +48,9 @@ SELECT
   away_team_in_rating,
   recent + GREATEST(recent_bonus, 0) AS recent,
   home_avg,
-  away_avg
+  away_avg,
+  no_home_away,
+  home_goal_count,
+  away_goal_count
 FROM matches
 JOIN recentness USING (id)

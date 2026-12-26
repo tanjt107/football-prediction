@@ -17,6 +17,7 @@ class Tournament:
     teams: dict[str, Team]
     matches: dict[str, list[Match]] | None = None
     groups: dict[str, list[Team]] | None = None
+    rho: float = 0.0
 
     def __post_init__(self):
         self.rounds: dict[str, Round] = {}
@@ -37,6 +38,7 @@ class Tournament:
                 param["h2h"],
                 param["leg"],
                 param.get("advance_to"),
+                rho=self.rho,
             )
 
         if _format == "Knockout":
@@ -52,6 +54,7 @@ class Tournament:
                     for match in self.matches.get(param["advance_to"], [])
                     for team in match.teams
                 },
+                rho=self.rho,
             )
 
         if _format == "Season":
@@ -63,6 +66,7 @@ class Tournament:
                 param["h2h"],
                 param["leg"],
                 param.get("advance_to"),
+                rho=self.rho,
             )
 
         if _format == "BeforeSplit":
@@ -74,6 +78,7 @@ class Tournament:
                 param["h2h"],
                 param["leg"],
                 param.get("advance_to"),
+                rho=self.rho,
             )
 
         if _format == "AfterSplit":
@@ -85,6 +90,7 @@ class Tournament:
                 param["h2h"],
                 param["leg"],
                 param["start"],
+                rho=self.rho,
             )
 
         if _format == "Winner":
@@ -96,7 +102,7 @@ class Tournament:
         for name, param in rounds.items():
             self.rounds[name] = self.create_round(name, param)
 
-    def simulate(self, no_of_simulations: int = 1000) -> list[dict]:
+    def simulate(self, no_of_simulations: int = 10000) -> None:
         for _ in range(no_of_simulations):
             for name, round_obj in self.rounds.items():
                 round_obj.simulate()

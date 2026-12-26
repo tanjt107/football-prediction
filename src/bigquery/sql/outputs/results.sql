@@ -19,9 +19,11 @@ WITH matches AS (
       WHEN team_b_xg > 0 THEN team_b_xg
     END AS team_b_xg,
     functions.matchProbs(
-      league_solver.avg_goal + league_solver.home_adv + home_solver.offence + away_solver.defence,
-      league_solver.avg_goal - league_solver.home_adv + away_solver.offence + home_solver.defence,
-       '0') AS had_probs
+      EXP(GREATEST(LEAST(league_solver.avg_goal + league_solver.home_adv * (1 - COALESCE(matches.no_home_away, 0)) + home_solver.offence + away_solver.defence, 2.5), -3.0)),
+      EXP(GREATEST(LEAST(league_solver.avg_goal - league_solver.home_adv * (1 - COALESCE(matches.no_home_away, 0)) + away_solver.offence + home_solver.defence, 2.5), -3.0)),
+      '0',
+      COALESCE(league_solver.rho, 0.0)
+    ) AS had_probs
   FROM footystats.matches
   JOIN footystats.matches_transformed USING (id)
   JOIN `master.teams` home_teams ON matches.homeID = home_teams.footystats_id

@@ -6,13 +6,10 @@ import functions_framework
 from cloudevents.http.event import CloudEvent
 
 from gcp import storage
-
 from gcp.logging import setup_logging
-
 from gcp.util import decode_message
 from simulation import queries
 from simulation.tournaments import Tournament
-
 
 setup_logging()
 
@@ -27,27 +24,23 @@ def main(cloud_event: CloudEvent):
     config = json.loads(blob)
 
     factors = queries.get_avg_goal_home_adv(league)
-    avg_goal, home_adv = factors["avg_goal"], factors["home_adv"]
+    avg_goal = float(factors["avg_goal"])
+    home_adv = float(factors["home_adv"])
+    rho = float(factors.get("rho") or 0.0)
+
     teams = queries.get_teams(league)
     matches = queries.get_matches(league, teams)
     groups = queries.get_groups(league, teams)
 
-    corrections: dict[str, int] = config["corrections"]
-    for team_id, correction in corrections.items():
-        teams[int(team_id)].set_correction(correction)
+    for team_id, correction in config.get("corrections", {}).items():
+        if int(team_id) in teams:
+            teams[int(team_id)].set_correction(correction)
 
-    logging.info("Simulating: %s", league)
-    tournament = Tournament(
-        avg_goal,
-        home_adv,
-        teams,
-        matches,
-        groups,
-    )
-
-    rounds = config["rounds"]
-    tournament.set_rounds(rounds)
-    tournament.simulate()
+    n_sims = int(os.environ.get("NO_OF_SIMULATIONS", "10000"))
+    logging.info("Simulating: %s (rho=%.4f, sims=%d)", league, rho, n_sims)
+    tournament = Tournament(avg_goal, home_adv, teams, matches, groups, rho=rho)
+    tournament.set_rounds(config["rounds"])
+    tournament.simulate(no_of_simulations=n_sims)
     logging.info("Simulated: %s", league)
 
     storage.upload_json_to_bucket(

@@ -14,6 +14,7 @@ class Knockout:
     leg: int = 2
     advance_to: str | dict[str, int] | None = None
     winning_teams: set[Team] | None = None
+    rho: float = 0.0
 
     def __post_init__(self):
         if not self.leg in (1, 2):
@@ -70,13 +71,13 @@ class Knockout:
                 else:
                     leg1, leg2 = matches[1], matches[0]
                 if not leg1.is_complete:
-                    leg1.simulate(self.avg_goal, self._home_adv)
+                    leg1.simulate(self.avg_goal, self._home_adv, rho=self.rho)
                 agg = leg1 + leg2
             else:
                 agg = matches[0]
 
             if not agg.is_complete:
-                agg.simulate(self.avg_goal, self._home_adv, is_cup=True)
+                agg.simulate(self.avg_goal, self._home_adv, is_cup=True, rho=self.rho)
 
             if agg.winning_team:
                 self.winning_teams.add(agg.winning_team)

@@ -1,5 +1,6 @@
 SELECT
   COALESCE(hkjc.name_ch, manual.name_ch, footystats.name) AS name,
+  COALESCE(hkjc.name_en, footystats.name) AS name_en,
   footystats.country,
   CASE
     WHEN _NAME LIKE 'International WC Qualification %' THEN 'International'

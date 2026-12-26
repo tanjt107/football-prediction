@@ -15,6 +15,7 @@ class BeforeSplit:
     h2h: bool = False
     leg: int = 2
     advance_to: str | dict[str, int] | None = None
+    rho: float = 0.0
 
     def __post_init__(self):
         self.matches = self.matches or [
@@ -63,7 +64,7 @@ class BeforeSplit:
     def simulate(self):
         for match in self.matches:
             if not match.is_complete:
-                match.simulate(self.avg_goal, self._home_adv)
+                match.simulate(self.avg_goal, self._home_adv, rho=self.rho)
             match.log_teams_table()
 
     @property

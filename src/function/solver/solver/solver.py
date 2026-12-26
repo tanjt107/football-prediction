@@ -1,46 +1,42 @@
-from pulp import LpMinimize, LpProblem, lpSum
+from __future__ import annotations
 
-from solver.models import League, Match, Team
+import logging
+import os
+from typing import Any, Iterable, Sequence
+
+from model.solver import MatchObservation, TeamSpec, fit_dixon_coles
 
 
 def solver(
-    matches: list[Match], teams: list[Team], leagues: list[League]
-) -> dict[str, list[dict[str, float]]]:
-    prob = LpProblem(sense=LpMinimize)
-
-    for match in matches:
-        # Constraints for absolute values
-        prob += match.home_error >= match.home_error_val
-        prob += match.home_error >= -match.home_error_val
-        prob += match.away_error >= match.away_error_val
-        prob += match.away_error >= -match.away_error_val
-
-    # Objective function
-    prob += lpSum(match.home_error for match in matches) + lpSum(
-        match.away_error for match in matches
+    matches: Sequence[MatchObservation],
+    teams: Iterable[TeamSpec],
+    leagues: Iterable[str],
+) -> dict[str, list[dict[str, Any]]]:
+    l2_team = float(os.environ.get("L2_TEAM_REG", "0.75"))
+    result = fit_dixon_coles(matches=matches, teams=teams, leagues=leagues, l2_team=l2_team)
+    logging.info(
+        "Solver finished: leagues=%d teams=%d rho=%.4f converged=%s",
+        len(result.leagues),
+        len(result.teams),
+        result.rho,
+        result.converged,
     )
-
-    # Other constraints
-    prob += lpSum(team.offence for team in teams if team.in_solver_constraints) == 0
-    prob += lpSum(team.defence for team in teams if team.in_solver_constraints) == 0
-
-    prob.solve()
-
     return {
         "leagues": [
             {
-                "division": league.name,
-                "avg_goal": league.avg_goal.varValue,
-                "home_adv": league.home_adv.varValue,
+                "division": lg.division,
+                "avg_goal": lg.avg_goal,
+                "home_adv": lg.home_adv,
+                "rho": lg.rho,
             }
-            for league in leagues
+            for lg in result.leagues
         ],
         "teams": [
             {
                 "id": team.id,
-                "offence": team.offence.varValue,
-                "defence": team.defence.varValue,
+                "offence": team.offence,
+                "defence": team.defence,
             }
-            for team in teams
+            for team in result.teams
         ],
     }

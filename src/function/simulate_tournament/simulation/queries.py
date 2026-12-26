@@ -2,10 +2,10 @@ from collections import defaultdict
 
 from gcp import bigquery
 
-from simulation.models import Team, Match
+from simulation.models import Match, Team
 
 
-def get_avg_goal_home_adv(league: str) -> tuple[float]:
+def get_avg_goal_home_adv(league: str) -> dict:
     return bigquery.query_dict(
         query="SELECT * FROM `simulation.get_avg_goal_home_adv`(@league);",
         params={"league": league},
@@ -22,8 +22,8 @@ def get_teams(league: str) -> dict[int, Team]:
     }
 
 
-def get_matches(league: str, teams: dict[str, Team]) -> dict[str, Match]:
-    rounds = defaultdict(list)
+def get_matches(league: str, teams: dict[int, Team]) -> dict[str, list[Match]]:
+    rounds: dict[str, list[Match]] = defaultdict(list)
     for row in bigquery.query_dict(
         query="SELECT * FROM `simulation.get_matches`(@league);",
         params={"league": league},
@@ -35,17 +35,17 @@ def get_matches(league: str, teams: dict[str, Team]) -> dict[str, Match]:
                 status=row["status"],
                 home_score=row["homeGoalCount"],
                 away_score=row["awayGoalCount"],
+                is_neutral=bool(row.get("no_home_away", 0)),
             )
         )
     return rounds
 
 
-def get_groups(league: str, teams: dict[str, Team]) -> dict[str, list[Team]]:
-    rounds = defaultdict(lambda: defaultdict(list))
-    rows = bigquery.query_dict(
+def get_groups(league: str, teams: dict[int, Team]) -> dict[str, dict[str, list[Team]]]:
+    rounds: dict[str, dict[str, list[Team]]] = defaultdict(lambda: defaultdict(list))
+    for row in bigquery.query_dict(
         query="SELECT * FROM `simulation.get_groups`(@league);",
         params={"league": league},
-    )
-    for row in rows:
+    ):
         rounds[row["round"]][row["name"]].append(teams[row["id"]])
     return rounds

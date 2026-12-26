@@ -12,5 +12,10 @@
     {
         "name": "home_adv",
         "type": "FLOAT"
+    },
+    {
+        "name": "rho",
+        "type": "FLOAT",
+        "mode": "NULLABLE"
     }
 ]

@@ -15,6 +15,7 @@ class AfterSplit:
     h2h: bool = False
     leg: int = 2
     start: int = 1
+    rho: float = 0.0
 
     def __post_init__(self):
         self.teams: list[Team] = []
@@ -72,7 +73,7 @@ class AfterSplit:
         self.matches = self.matches or self.schedule_matches()
         for match in self.matches:
             if not match.is_complete:
-                match.simulate(self.avg_goal, self._home_adv)
+                match.simulate(self.avg_goal, self._home_adv, rho=self.rho)
             match.log_teams_table()
 
         for position, team in enumerate(self.positions, 1):
