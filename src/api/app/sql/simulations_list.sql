@@ -13,4 +13,4 @@ FROM `{project_id}.simulation.leagues_latest` sim
 LEFT JOIN `{project_id}.master.leagues` l
   ON sim._LEAGUE = l.footystats_name
 GROUP BY 1, 2, 3, 4, 5
-ORDER BY COALESCE(l.display_order, '99'), league_key
+ORDER BY MIN(COALESCE(l.display_order, '99')), league_key

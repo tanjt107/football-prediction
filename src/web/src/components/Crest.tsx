@@ -32,8 +32,8 @@ export function Crest({
 
   const src =
     kind === 'team'
-      ? `https://tmssl.akamaized.net/images/wappen/tiny/${transfermarktId}.png`
-      : `https://tmssl.akamaized.net/images/logo/tiny/${String(transfermarktId).toLowerCase()}.png`;
+      ? `https://tmssl.akamaized.net/images/wappen/medium/${transfermarktId}.png`
+      : `https://tmssl.akamaized.net/images/logo/medium/${String(transfermarktId).toLowerCase()}.png`;
 
   return (
     <img

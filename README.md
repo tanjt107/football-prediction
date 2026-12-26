@@ -65,10 +65,10 @@ Open `http://localhost:5173`.
    terraform apply
    ```
 2. **Build & push API and Web container images** (from repo root):
-   ```bash
-   REGISTRY=$(terraform -chdir=infrastructure output -raw web_artifact_registry)
-   gcloud builds submit --tag "$REGISTRY/football-api:latest" --file src/api/Dockerfile .
-   gcloud builds submit --tag "$REGISTRY/football-web:latest" --file src/web/Dockerfile .
+   ```powershell
+   $REGISTRY = terraform -chdir=infrastructure output -raw web_artifact_registry
+   gcloud builds submit --project football-prediction-prod --tag "$REGISTRY/football-api:latest" src/api
+   gcloud builds submit --project football-prediction-prod --tag "$REGISTRY/football-web:latest" src/web
    ```
 3. **Deploy Cloud Run services**:
    ```bash
