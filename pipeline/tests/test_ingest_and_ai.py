@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from football.ai.ops import SimConfigSpec, validate_sim_config_dry_run
-from football.ingest.footystats import normalize_match
+from football.ingest.footystats import normalize_match, select_seasons_to_sync
 from football.ingest.hkjc import parse_hkjc_match
 
 
@@ -64,3 +64,23 @@ def test_sim_config_dry_run_guardrail():
     assert validate_sim_config_dry_run(SimConfigSpec(kind="league", top_spots=4, relegation_spots=3))
     assert validate_sim_config_dry_run(SimConfigSpec(kind="split", split_size=2))
     assert validate_sim_config_dry_run(SimConfigSpec(kind="knockout", round_names=["semi_finals", "final"], two_legs_rounds=["semi_finals"]))
+
+
+def test_select_seasons_to_sync():
+    seasons = [
+        {"id": 1, "year": "2019/2020"},
+        {"id": 2, "year": "2023/2024"},
+        {"id": 3, "year": "2025/2026"},
+        {"id": 4, "year": "2026/2027"},
+    ]
+    latest, delta = select_seasons_to_sync(seasons, known_seasons={2, 4}, stale_seasons={4}, min_year=2021, is_active_latest=True, full_sync=False)
+    assert latest == 4 and [s["id"] for s in delta] == [3, 4]
+
+    _, quiet = select_seasons_to_sync(seasons, known_seasons={2, 3, 4}, stale_seasons=set(), min_year=2021, is_active_latest=True, full_sync=False)
+    assert quiet == []
+
+    _, weekly = select_seasons_to_sync(seasons, known_seasons={2, 3, 4}, stale_seasons=set(), min_year=2021, is_active_latest=True, full_sync=True)
+    assert [s["id"] for s in weekly] == [4]
+
+    _, done = select_seasons_to_sync(seasons, known_seasons={2, 3, 4}, stale_seasons=set(), min_year=2021, is_active_latest=False, full_sync=True)
+    assert done == []

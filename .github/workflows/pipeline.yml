@@ -1,0 +1,49 @@
+name: Football Pipeline
+
+on:
+  schedule:
+    - cron: "0 */2 * * *"
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      command:
+        description: Pipeline command
+        type: choice
+        default: run-all
+        options: [run-all, ingest, match, solve, simulate, calibrate]
+      team_type:
+        description: Team type
+        type: choice
+        default: all
+        options: [all, Club, International]
+      full:
+        description: Refresh all active latest seasons
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: football-pipeline
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      FOOTYSTATS_API_KEY: ${{ secrets.FOOTYSTATS_API_KEY }}
+      AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+      HKJC_PROXY_URL: ${{ vars.HKJC_PROXY_URL }}
+      LLM_MODEL: ${{ vars.LLM_MODEL || 'google/gemini-2.5-flash' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pipeline/pyproject.toml
+      - run: pip install ./pipeline
+      - run: football "${{ inputs.command || 'run-all' }}" --type "${{ inputs.team_type || 'all' }}" ${{ (inputs.full || github.event.schedule == '0 3 * * 1') && '--full' || '' }}

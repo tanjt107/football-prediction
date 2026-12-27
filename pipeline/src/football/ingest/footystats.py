@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import logging
+import re
 from typing import Any
 
 import httpx
@@ -9,12 +10,49 @@ import httpx
 from football.db import Database
 
 BASE_URL = "https://api.football-data-api.com"
+_YEAR_RE = re.compile(r"(20\d{2})")
 
 
 def _get(client: httpx.Client, endpoint: str, params: dict[str, Any]) -> Any:
-    res = client.get(f"{BASE_URL}/{endpoint}", params=params, timeout=30.0)
-    res.raise_for_status()
-    return res.json().get("data", [])
+    page, rows = 1, []
+    while True:
+        res = client.get(f"{BASE_URL}/{endpoint}", params={**params, "page": page}, timeout=30.0)
+        res.raise_for_status()
+        body = res.json()
+        data = body.get("data", [])
+        if not isinstance(data, list):
+            return data
+        rows.extend(data)
+        pager = body.get("pager") or {}
+        if int(pager.get("current_page") or 1) >= int(pager.get("max_page") or 1):
+            return rows
+        page += 1
+
+
+def _season_end_year(raw: str | None) -> int:
+    years = _YEAR_RE.findall(raw or "")
+    return int(years[-1]) if years else 0
+
+
+def select_seasons_to_sync(
+    seasons: list[dict[str, Any]],
+    known_seasons: set[int],
+    stale_seasons: set[int],
+    min_year: int,
+    is_active_latest: bool,
+    full_sync: bool,
+) -> tuple[int | None, list[dict[str, Any]]]:
+    eligible = [s for s in sorted(seasons, key=lambda x: int(x["id"])) if _season_end_year(str(s.get("year", ""))) >= min_year]
+    if not eligible:
+        return None, []
+    latest_id = int(eligible[-1]["id"])
+    to_fetch = [
+        s for s in eligible
+        if int(s["id"]) not in known_seasons
+        or int(s["id"]) in stale_seasons
+        or (full_sync and int(s["id"]) == latest_id and is_active_latest)
+    ]
+    return latest_id, to_fetch
 
 
 def normalize_match(raw: dict[str, Any], league_id: int, season_id: int, season_year: str) -> tuple[Any, ...]:
@@ -40,20 +78,42 @@ def normalize_match(raw: dict[str, Any], league_id: int, season_id: int, season_
     )
 
 
-def ingest_footystats(db: Database, api_key: str, recent_seasons: int = 2) -> None:
+def ingest_footystats(db: Database, api_key: str, years_back: int = 5, full_sync: bool = False) -> int:
     if not api_key:
         raise ValueError("FOOTYSTATS_API_KEY is required")
 
+    known_leagues = {
+        r["footystats_name"]: (r["season_status"], r["latest_season_id"])
+        for r in db.fetch_all("select footystats_name, season_status, latest_season_id from public.leagues")
+    }
+    known_seasons = {int(r["season_id"]) for r in db.fetch_all("select distinct season_id from public.matches")}
+    stale_seasons = {
+        int(r["season_id"])
+        for r in db.fetch_all(
+            """
+            select distinct season_id from public.matches
+            where kickoff_at >= now() - interval '3 days'
+              and ((status = 'incomplete' and kickoff_at <= now()) or (status = 'complete' and home_xg is null))
+            """
+        )
+    }
+    min_year = datetime.now(timezone.utc).year - years_back
+    synced = 0
+
     with httpx.Client() as client:
         leagues = _get(client, "league-list", {"key": api_key, "chosen_leagues_only": "true"})
-        logging.info("FootyStats: %d chosen leagues", len(leagues))
+        logging.info("FootyStats: %d chosen leagues (full_sync=%s, stale=%d)", len(leagues), full_sync, len(stale_seasons))
 
         for lg in leagues:
-            seasons = sorted(lg.get("season", []), key=lambda s: int(s["id"]))[-recent_seasons:]
-            if not seasons:
-                continue
-            latest_id = int(seasons[-1]["id"])
             name, country = str(lg["name"]), str(lg["country"])
+            existing = known_leagues.get(name)
+            seasons_raw = lg.get("season", [])
+            eligible_latest = max((int(s["id"]) for s in seasons_raw), default=None)
+            is_active = existing is None or existing[0] != "Completed" or existing[1] != eligible_latest
+            latest_id, to_fetch = select_seasons_to_sync(seasons_raw, known_seasons, stale_seasons, min_year, is_active, full_sync)
+            if latest_id is None or (not to_fetch and existing is not None):
+                continue
+
             raw_meta = _get(client, "league-season", {"key": api_key, "season_id": latest_id})
             meta = raw_meta if isinstance(raw_meta, dict) else (raw_meta[0] if raw_meta else {})
             div_num = int(meta.get("division") or 1)
@@ -63,6 +123,7 @@ def ingest_footystats(db: Database, api_key: str, recent_seasons: int = 2) -> No
 
             latest_teams = _get(client, "league-teams", {"key": api_key, "season_id": latest_id})
             ltype = "International" if country == "International" and any("National Team" in str(t.get("name", "")) for t in latest_teams) else "Club"
+            latest_year = next((str(s.get("year", "")) for s in seasons_raw if int(s["id"]) == latest_id), "")
 
             row = db.fetch_one(
                 """
@@ -74,11 +135,11 @@ def ingest_footystats(db: Database, api_key: str, recent_seasons: int = 2) -> No
                   latest_season_id = excluded.latest_season_id, season_year = excluded.season_year, season_status = excluded.season_status
                 returning id
                 """,
-                (latest_id, name, country, ltype, division, fmt, is_league, name, latest_id, str(seasons[-1].get("year", "")), str(meta.get("status") or "In Progress")),
+                (latest_id, name, country, ltype, division, fmt, is_league, name, latest_id, latest_year, str(meta.get("status") or "In Progress")),
             )
             db_league_id = int(row["id"])
 
-            for s in seasons:
+            for s in to_fetch:
                 sid, s_year = int(s["id"]), str(s.get("year", ""))
                 teams = latest_teams if sid == latest_id else _get(client, "league-teams", {"key": api_key, "season_id": sid})
                 db.executemany(
@@ -112,3 +173,6 @@ def ingest_footystats(db: Database, api_key: str, recent_seasons: int = 2) -> No
                     """,
                     [normalize_match(m, db_league_id, sid, s_year) for m in matches if m.get("homeID") and m.get("awayID")],
                 )
+                synced += 1
+    logging.info("FootyStats synced %d seasons", synced)
+    return synced

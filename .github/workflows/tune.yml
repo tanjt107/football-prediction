@@ -1,0 +1,35 @@
+name: Monthly Hyperparameter Tuning
+
+on:
+  schedule:
+    - cron: "0 3 1 * *"
+  workflow_dispatch:
+    inputs:
+      team_type:
+        description: Team type
+        type: choice
+        default: all
+        options: [all, Club, International]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: football-tune
+  cancel-in-progress: false
+
+jobs:
+  tune:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pipeline/pyproject.toml
+      - run: pip install ./pipeline
+      - run: football tune --type "${{ inputs.team_type || 'all' }}"

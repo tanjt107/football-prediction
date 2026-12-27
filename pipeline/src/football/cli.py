@@ -20,17 +20,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="football")
     parser.add_argument("command", choices=COMMANDS)
     parser.add_argument("--type", choices=("Club", "International", "all"), default="all")
+    parser.add_argument("--full", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     s = get_settings()
     if args.dry_run:
-        logging.info("Dry-run OK: command=%s type=%s model=%s", args.command, args.type, s.llm_model)
+        logging.info("Dry-run OK: command=%s type=%s full=%s model=%s", args.command, args.type, args.full, s.llm_model)
         return 0
 
     types = ("Club", "International") if args.type == "all" else (args.type,)
     with Database(s.database_url) as db:
         if args.command in ("ingest", "run-all"):
-            ingest_footystats(db, s.footystats_api_key)
+            ingest_footystats(db, s.footystats_api_key, full_sync=args.full)
             ingest_hkjc(db, s.hkjc_proxy_url)
         if args.command in ("match", "run-all") and s.ai_gateway_api_key:
             llm = LLMClient(s.ai_gateway_api_key, s.llm_base_url, s.llm_model)
