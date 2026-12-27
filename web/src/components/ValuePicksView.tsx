@@ -1,14 +1,21 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { EmptyState, LeagueLogo, Tabs, TeamLink, formatTime } from "@/components/Ui";
 import { useApp } from "@/lib/i18n";
 import type { ValuePickItem } from "@/lib/supabase";
 
+type SortKey = "kelly_fraction" | "edge" | "model_prob";
+
 export function ValuePicksView({ picks }: { picks: ValuePickItem[] }) {
   const { t, pickName } = useApp();
   const [market, setMarket] = useState<"ALL" | "HAD" | "HDC">("ALL");
-  const list = market === "ALL" ? picks : picks.filter((p) => p.market === market);
+  const [sortKey, setSortKey] = useState<SortKey>("kelly_fraction");
+
+  const list = useMemo(() => {
+    const sub = market === "ALL" ? picks : picks.filter((p) => p.market === market);
+    return sub.toSorted((a, b) => b[sortKey] - a[sortKey]);
+  }, [picks, market, sortKey]);
 
   return (
     <div className="space-y-4">
@@ -25,10 +32,10 @@ export function ValuePicksView({ picks }: { picks: ValuePickItem[] }) {
                 <th className="px-4 py-2.5">{t("matches")}</th>
                 <th className="px-3 py-2.5">{t("market")}</th>
                 <th className="px-3 py-2.5">{t("selection")}</th>
-                <th className="px-3 py-2.5 text-right">{t("modelProb")}</th>
+                <th className="cursor-pointer px-3 py-2.5 text-right" onClick={() => setSortKey("model_prob")}>{t("modelProb")}</th>
                 <th className="px-3 py-2.5 text-right">{t("hkjcOdds")}</th>
-                <th className="px-3 py-2.5 text-right">{t("edge")}</th>
-                <th className="px-4 py-2.5 text-right">{t("kelly")}</th>
+                <th className="cursor-pointer px-3 py-2.5 text-right" onClick={() => setSortKey("edge")}>{t("edge")}</th>
+                <th className="cursor-pointer px-4 py-2.5 text-right" onClick={() => setSortKey("kelly_fraction")}>{t("kelly")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 tabular-nums dark:divide-slate-800/80">
@@ -51,8 +58,8 @@ export function ValuePicksView({ picks }: { picks: ValuePickItem[] }) {
                   <td className="px-3 py-2.5 font-semibold">{p.selection}</td>
                   <td className="px-3 py-2.5 text-right">{(p.model_prob * 100).toFixed(1)}%</td>
                   <td className="px-3 py-2.5 text-right">{p.hkjc_odds.toFixed(2)}</td>
-                  <td className="px-3 py-2.5 text-right font-semibold text-emerald-600 dark:text-emerald-400">+{(p.edge * 100).toFixed(1)}%</td>
-                  <td className="px-4 py-2.5 text-right">{(p.kelly_fraction * 100).toFixed(1)}%</td>
+                  <td className="px-3 py-2.5 text-right text-slate-500">+{(p.edge * 100).toFixed(1)}%</td>
+                  <td className="px-4 py-2.5 text-right font-semibold text-emerald-600 dark:text-emerald-400">{(p.kelly_fraction * 100).toFixed(1)}%</td>
                 </tr>
               ))}
             </tbody>

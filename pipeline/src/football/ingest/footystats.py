@@ -181,7 +181,8 @@ def ingest_footystats(db: Database, api_key: str, years_back: int = 5, full_sync
                     """,
                     [
                         (
-                            int(t["id"]), str(t.get("country") if ltype == "International" else t["id"]),
+                            int(t["id"]),
+                            str(t.get("country")) if ltype == "International" and ("national team" in str(t.get("name", "")).lower() or str(t.get("cleanName") or "").lower() == str(t.get("country") or "").lower()) else str(t["id"]),
                             ltype, str(t.get("country") or country), db_league_id if is_league else None,
                             str(t.get("cleanName") or t.get("english_name") or t["name"]),
                         )

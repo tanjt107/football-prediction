@@ -14,22 +14,34 @@ export function MatchListView({
   const { t, pickName } = useApp();
   const router = useRouter();
   const [typeFilter, setTypeFilter] = useState<"all" | "Club" | "International">("all");
+  const [showOther, setShowOther] = useState(false);
   const [query, setQuery] = useState("");
   const [start, setStart] = useState(startDate ?? "");
   const [end, setEnd] = useState(endDate ?? "");
 
-  const grouped = useMemo(() => {
+  const isCore = (l: MatchItem["league"]) =>
+    l.type === "International" || l.hkjc_id !== null || l.country === "Hong Kong" || l.country === "China" || l.display_order < 50;
+
+  const { grouped, hiddenCount } = useMemo(() => {
     const q = query.trim().toLowerCase();
     const map = new Map<number, { league: MatchItem["league"]; items: MatchItem[] }>();
+    let hidden = 0;
     for (const m of matches) {
       if (typeFilter !== "all" && m.league.type !== typeFilter) continue;
       if (q && !`${m.home.name_en} ${m.home.name_zh ?? ""} ${m.away.name_en} ${m.away.name_zh ?? ""} ${m.league.name_en} ${m.league.name_zh ?? ""}`.toLowerCase().includes(q)) continue;
+      if (!showOther && !q && !isCore(m.league)) {
+        hidden++;
+        continue;
+      }
       const g = map.get(m.league.id) ?? { league: m.league, items: [] };
       g.items.push(m);
       map.set(m.league.id, g);
     }
-    return [...map.values()].sort((a, b) => a.league.display_order - b.league.display_order || a.league.name_en.localeCompare(b.league.name_en));
-  }, [matches, typeFilter, query]);
+    const list = [...map.values()].sort(
+      (a, b) => Number(isCore(b.league)) - Number(isCore(a.league)) || a.league.display_order - b.league.display_order || a.league.name_en.localeCompare(b.league.name_en)
+    );
+    return { grouped: list, hiddenCount: hidden };
+  }, [matches, typeFilter, query, showOther]);
 
   const applyDates = (s: string, e: string) => {
     setStart(s);
@@ -55,6 +67,11 @@ export function MatchListView({
             </div>
           ) : null}
           <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("search")} className="field w-52" />
+          {hiddenCount > 0 || showOther ? (
+            <button type="button" onClick={() => setShowOther((v) => !v)} className="field cursor-pointer text-slate-600 dark:text-slate-300">
+              {showOther ? t("hideOtherLeagues") : `${t("showOtherLeagues")} (${hiddenCount})`}
+            </button>
+          ) : null}
         </div>
       </div>
 

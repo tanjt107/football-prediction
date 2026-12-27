@@ -1,7 +1,7 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
 export type TeamRef = { id: number; name_en: string; name_zh: string | null; transfermarkt_id: number | null };
-export type LeagueRef = { id: number; name_en: string; name_zh: string | null; type: "Club" | "International"; display_order: number; transfermarkt_id: string | null };
+export type LeagueRef = { id: number; name_en: string; name_zh: string | null; type: "Club" | "International"; country: string; hkjc_id: string | null; display_order: number; transfermarkt_id: string | null };
 export type PredRef = { is_prematch: boolean; home_exp: number; away_exp: number; prob_home: number; prob_draw: number; prob_away: number };
 export type OddsRef = { had_h: number | null; had_d: number | null; had_a: number | null; hdc_line: string | null; hdc_h: number | null; hdc_a: number | null };
 export type MatchItem = { id: number; kickoff_at: string; is_neutral: boolean; home_goals: number | null; away_goals: number | null; league: LeagueRef; home: TeamRef; away: TeamRef; pred: PredRef | null; odds: OddsRef | null };
@@ -11,7 +11,7 @@ export type RankingsData = Record<"Club" | "International", RankingsGroup>;
 export type SimulationRow = { team_id: number; name_en: string; name_zh: string | null; transfermarkt_id: number | null; rating_linear: number | null; expected_points: number; expected_gd: number; positions: Record<string, number>; rounds: Record<string, number> };
 export type SimulationLeague = { league_id: number; name_en: string; name_zh: string | null; transfermarkt_id: string | null; display_order: number; position_count: number; round_columns: string[]; top_spots: number; playoff_spots: number; relegation_spots: number; rel_playoff_spots: number; updated_at: string; rows: SimulationRow[] };
 export type TeamDetailData = { team: TeamRef & { type: "Club" | "International"; country: string; league_en: string | null; league_zh: string | null }; history: Array<{ date: string; rating_linear: number; offence: number; defence: number; rank: number | null }>; recent: MatchItem[]; upcoming: MatchItem[] };
-export type CalibrationRow = { period: string; matches_count: number; log_loss: number; rps: number; brier_score: number; accuracy: number; bins: Array<{ predicted: number; observed: number; count: number }>; updated_at: string };
+export type CalibrationRow = { period: string; matches_count: number; log_loss: number; rps: number; brier_score: number; accuracy: number; bins: Array<{ predicted_mean: number; observed_rate: number; count: number }>; updated_at: string };
 export type ValuePickItem = { match_id: number; market: "HAD" | "HDC"; selection: string; line: string | null; model_prob: number; hkjc_odds: number; edge: number; kelly_fraction: number; kickoff_at: string; league: LeagueRef; home: TeamRef; away: TeamRef };
 
 const one = <T,>(v: T | T[] | null | undefined): T | null => (Array.isArray(v) ? (v[0] ?? null) : (v ?? null));
@@ -36,7 +36,7 @@ async function fetchAll<T = any>(build: (from: number, to: number) => any): Prom
 
 const MATCH_SELECT = `
   id, kickoff_at, is_neutral, home_goals, away_goals,
-  league:leagues(id, name_en, name_zh, type, display_order, transfermarkt_id),
+  league:leagues(id, name_en, name_zh, type, country, hkjc_id, display_order, transfermarkt_id),
   home:teams!matches_home_team_id_fkey(id, name_en, name_zh, transfermarkt_id),
   away:teams!matches_away_team_id_fkey(id, name_en, name_zh, transfermarkt_id),
   match_predictions(is_prematch, home_exp, away_exp, prob_home, prob_draw, prob_away),
@@ -85,7 +85,15 @@ async function fetchRankingsByType(sb: SupabaseClient, type: "Club" | "Internati
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const bySolver = new Map<string, any>();
-  for (const t of teams) if (!bySolver.has(t.solver_id) || t.league) bySolver.set(t.solver_id, t);
+  for (const t of teams) {
+    const prev = bySolver.get(t.solver_id);
+    const better =
+      !prev ||
+      (type === "International"
+        ? (t.name_en.toLowerCase() === t.country.toLowerCase() && prev.name_en.toLowerCase() !== prev.country.toLowerCase()) || (!!t.name_zh && !prev.name_zh)
+        : !!t.league && !prev.league);
+    if (better) bySolver.set(t.solver_id, t);
+  }
 
   const rows: RankingRow[] = ratings.flatMap((r) => {
     const t = bySolver.get(r.solver_id);
@@ -175,10 +183,10 @@ export async function getValuePicks(): Promise<ValuePickItem[]> {
   if (!sb) return [];
   const { data } = await sb.from("value_picks")
     .select(`match_id, market, selection, line, model_prob, hkjc_odds, edge, kelly_fraction,
-      match:matches!inner(kickoff_at, status, league:leagues(id, name_en, name_zh, type, display_order, transfermarkt_id),
+      match:matches!inner(kickoff_at, status, league:leagues(id, name_en, name_zh, type, country, hkjc_id, display_order, transfermarkt_id),
         home:teams!matches_home_team_id_fkey(id, name_en, name_zh, transfermarkt_id),
         away:teams!matches_away_team_id_fkey(id, name_en, name_zh, transfermarkt_id))`)
-    .eq("match.status", "incomplete").order("edge", { ascending: false }).limit(100);
+    .eq("match.status", "incomplete").order("kelly_fraction", { ascending: false }).limit(100);
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return ((data ?? []) as any[]).flatMap((r) => {

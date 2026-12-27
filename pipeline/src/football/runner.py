@@ -7,7 +7,7 @@ from typing import Literal
 
 import numpy as np
 
-from football.config import DEFAULT_PARAMS, LEAGUE_SIM_DEFAULTS, ModelParams
+from football.config import DEFAULT_PARAMS, LEAGUE_DISPLAY_ORDER, LEAGUE_SIM_DEFAULTS, ModelParams
 from football.db import Database
 from football.model.calibration import evaluate_predictions
 from football.model.probs import expected_goals, kelly_fraction, match_probs
@@ -73,9 +73,9 @@ def _load_inputs(db: Database, team_type: Literal["Club", "International"]) -> t
 def _collect_picks(match_id: int, market: str, line: str | None, pairs: list[tuple[str, float, float | None]]) -> list[tuple]:
     out = []
     for sel, prob, odd in pairs:
-        if odd:
+        if odd and prob >= 0.15:
             edge, stake = kelly_fraction(prob, float(odd))
-            if edge > 0.03 and stake > 0:
+            if edge > 0.03 and stake >= 0.005:
                 out.append((match_id, market, sel, line, round(prob, 4), float(odd), round(edge, 4), round(stake, 4)))
     return out
 
@@ -107,9 +107,33 @@ def run_solve(db: Database, team_type: Literal["Club", "International"]) -> None
         [(run_id, t.id, team_type, t.offence, t.defence, t.rating, t.rating_linear, t.rank) for t in res.teams],
     )
     db.executemany(
+        "update public.leagues set display_order = %s where footystats_name = %s",
+        [(ord_v, name) for name, ord_v in LEAGUE_DISPLAY_ORDER.items()],
+    )
+    db.execute(
+        """
+        update public.leagues set display_order = case
+          when hkjc_id is not null or country in ('Hong Kong', 'China') then least(display_order, 50)
+          else greatest(display_order, 90)
+        end
+        """
+    )
+    db.executemany(
         "update public.teams set in_team_rating = %s where solver_id = %s and type = %s",
         [(t.in_team_rating, t.id, team_type) for t in res.teams],
     )
+    if team_type == "Club":
+        db.execute(
+            """
+            update public.teams t set in_team_rating = false
+            where t.type = 'Club' and t.in_team_rating
+              and not exists (
+                select 1 from public.leagues l
+                join public.matches m on m.season_id = l.latest_season_id and t.id in (m.home_team_id, m.away_team_id)
+                where l.id = t.league_id and l.is_league and (l.hkjc_id is not null or l.country in ('Hong Kong', 'China'))
+              )
+            """
+        )
 
     lg_map, tm_map = {lg.division: lg for lg in res.leagues}, {t.id: t for t in res.teams}
     upcoming = db.fetch_all(

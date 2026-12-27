@@ -45,6 +45,38 @@ LEAGUE_SIM_DEFAULTS: dict[str, dict[str, int | str]] = {
 }
 
 
+LEAGUE_DISPLAY_ORDER: dict[str, int] = {
+    "Hong Kong Hong Kong Premier League": 1,
+    "Hong Kong Hong Kong FA Cup": 2,
+    "Hong Kong Senior Shield": 3,
+    "England Premier League": 4,
+    "Spain La Liga": 5,
+    "Italy Serie A": 6,
+    "Germany Bundesliga": 7,
+    "France Ligue 1": 8,
+    "Europe UEFA Champions League": 9,
+    "Europe UEFA Europa League": 10,
+    "Europe UEFA Europa Conference League": 11,
+    "Asia AFC Champions League": 12,
+    "Asia AFC Cup": 13,
+    "England FA Cup": 14,
+    "England League Cup": 15,
+    "England Championship": 16,
+    "Japan J1 League": 17,
+    "South Korea K League 1": 18,
+    "Australia A-League": 19,
+    "China Chinese Super League": 20,
+    "China China League One": 21,
+    "USA MLS": 22,
+    "Netherlands Eredivisie": 23,
+    "Portugal Liga NOS": 24,
+    "International World Cup": 25,
+    "International UEFA Euro Championship": 26,
+    "International AFC Asian Cup": 27,
+    "International UEFA Nations League": 28,
+}
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

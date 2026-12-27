@@ -73,7 +73,13 @@ def enrich_from_wikidata(db: Database, limit: int = 40) -> tuple[int, int]:
     lg_done, tm_done = 0, 0
     with httpx.Client(headers=_HEADERS, timeout=8.0) as wd:
         leagues = db.fetch_all(
-            "select id, footystats_name, country, transfermarkt_id from public.leagues where ai_verified_at is null and (transfermarkt_id is null or name_zh is null) order by display_order, id limit %s",
+            """
+            select l.id, l.footystats_name, l.country, l.transfermarkt_id from public.leagues l
+            where (l.transfermarkt_id is null or l.name_zh is null)
+              and (l.ai_verified_at is null or exists (select 1 from public.hkjc_odds o where o.league_id = l.id))
+            order by exists (select 1 from public.hkjc_odds o where o.league_id = l.id) desc, l.display_order, l.id
+            limit %s
+            """,
             (limit,),
         )
         lg_rows = []
@@ -92,8 +98,10 @@ def enrich_from_wikidata(db: Database, limit: int = 40) -> tuple[int, int]:
         teams = db.fetch_all(
             """
             select t.id, t.name_en, t.country, t.transfermarkt_id from public.teams t left join public.leagues l on l.id = t.league_id
-            where t.ai_verified_at is null and (t.transfermarkt_id is null or t.name_zh is null)
-            order by exists (select 1 from public.matches m where m.status = 'incomplete' and t.id in (m.home_team_id, m.away_team_id)) desc,
+            where (t.transfermarkt_id is null or t.name_zh is null)
+              and (t.ai_verified_at is null or exists (select 1 from public.hkjc_odds o where t.id in (o.home_team_id, o.away_team_id)))
+            order by exists (select 1 from public.hkjc_odds o where t.id in (o.home_team_id, o.away_team_id)) desc,
+                     exists (select 1 from public.matches m where m.status = 'incomplete' and t.id in (m.home_team_id, m.away_team_id)) desc,
                      coalesce(l.display_order, 99) asc, t.id asc
             limit %s
             """,
