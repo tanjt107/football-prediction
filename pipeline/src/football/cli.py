@@ -32,7 +32,10 @@ def main(argv: list[str] | None = None) -> int:
     with Database(s.database_url) as db:
         if args.command in ("ingest", "run-all"):
             ingest_footystats(db, s.footystats_api_key, full_sync=args.full)
-            ingest_hkjc(db, s.hkjc_proxy_url)
+            try:
+                ingest_hkjc(db, s.hkjc_proxy_url)
+            except Exception as exc:
+                logging.warning("HKJC ingest skipped: %s", exc)
         if args.command in ("match", "run-all") and s.ai_gateway_api_key:
             llm = LLMClient(s.ai_gateway_api_key, s.llm_base_url, s.llm_model)
             resolve_unmatched_entities(db, llm)

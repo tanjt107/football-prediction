@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import logging
 import re
+import time
 from typing import Any
 
 import httpx
@@ -16,8 +17,18 @@ _YEAR_RE = re.compile(r"(20\d{2})")
 def _get(client: httpx.Client, endpoint: str, params: dict[str, Any]) -> Any:
     page, rows = 1, []
     while True:
-        res = client.get(f"{BASE_URL}/{endpoint}", params={**params, "page": page}, timeout=30.0)
-        res.raise_for_status()
+        for attempt in range(4):
+            try:
+                res = client.get(f"{BASE_URL}/{endpoint}", params={**params, "page": page}, timeout=30.0)
+                if res.status_code in (429, 500, 502, 503, 504) and attempt < 3:
+                    time.sleep(2 ** attempt)
+                    continue
+                res.raise_for_status()
+                break
+            except httpx.TransportError:
+                if attempt == 3:
+                    raise
+                time.sleep(2 ** attempt)
         body = res.json()
         data = body.get("data", [])
         if not isinstance(data, list):
@@ -158,7 +169,22 @@ def ingest_footystats(db: Database, api_key: str, years_back: int = 5, full_sync
                         for t in teams
                     ],
                 )
-                matches = _get(client, "league-matches", {"key": api_key, "season_id": sid})
+                matches = [
+                    m for m in _get(client, "league-matches", {"key": api_key, "season_id": sid})
+                    if int(m.get("homeID") or 0) > 0 and int(m.get("awayID") or 0) > 0 and int(m.get("date_unix") or 0) > 0
+                ]
+                seen_ids = {int(t["id"]) for t in teams}
+                extra_teams = {
+                    tid: str(m.get(nk) or f"Team {tid}")
+                    for m in matches
+                    for ik, nk in (("homeID", "home_name"), ("awayID", "away_name"))
+                    if (tid := int(m[ik])) not in seen_ids
+                }
+                if extra_teams:
+                    db.executemany(
+                        "insert into public.teams (id, solver_id, type, country, league_id, name_en) values (%s,%s,%s,%s,%s,%s) on conflict (id) do nothing",
+                        [(tid, str(nm if ltype == "International" else tid), ltype, country, None, nm) for tid, nm in extra_teams.items()],
+                    )
                 db.executemany(
                     """
                     insert into public.matches
@@ -171,7 +197,7 @@ def ingest_footystats(db: Database, api_key: str, years_back: int = 5, full_sync
                       home_goal_timings = excluded.home_goal_timings, away_goal_timings = excluded.away_goal_timings,
                       home_xg = excluded.home_xg, away_xg = excluded.away_xg
                     """,
-                    [normalize_match(m, db_league_id, sid, s_year) for m in matches if m.get("homeID") and m.get("awayID")],
+                    [normalize_match(m, db_league_id, sid, s_year) for m in matches],
                 )
                 synced += 1
     logging.info("FootyStats synced %d seasons", synced)
