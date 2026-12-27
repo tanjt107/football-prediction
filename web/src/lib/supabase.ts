@@ -33,7 +33,14 @@ export type RankingRow = {
   rating_linear: number;
 };
 
-export type RankingsData = Record<"Club" | "International", { updated_at: string | null; rows: RankingRow[] }>;
+export type RankingsGroup = {
+  updated_at: string | null;
+  avg_goal: number;
+  home_adv: number;
+  rho: number;
+  rows: RankingRow[];
+};
+export type RankingsData = Record<"Club" | "International", RankingsGroup>;
 
 export type SimulationRow = {
   team_id: number;
@@ -74,6 +81,28 @@ const MATCH_SELECT = `
   hkjc_odds(had_h, had_d, had_a, hdc_line, hdc_h, hdc_a)
 `;
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function mapMatchRow(r: any, prematch: boolean): MatchItem | null {
+  const league = one<LeagueRef>(r.league);
+  const home = one<TeamRef>(r.home);
+  const away = one<TeamRef>(r.away);
+  if (!league || !home || !away) return null;
+  const preds = (r.match_predictions ?? []) as PredRef[];
+  const pred = preds.find((p) => p.is_prematch === prematch) ?? preds[0] ?? null;
+  return {
+    id: r.id,
+    kickoff_at: r.kickoff_at,
+    is_neutral: r.is_neutral,
+    home_goals: r.home_goals,
+    away_goals: r.away_goals,
+    league,
+    home,
+    away,
+    pred,
+    odds: (r.hkjc_odds?.[0] as OddsRef | undefined) ?? null,
+  };
+}
+
 async function queryMatches(opts: { status: string; from: string; to: string; asc: boolean; prematch: boolean }): Promise<MatchItem[]> {
   const sb = getSupabase();
   if (!sb) return [];
@@ -86,27 +115,7 @@ async function queryMatches(opts: { status: string; from: string; to: string; as
     .order("kickoff_at", { ascending: opts.asc })
     .limit(400);
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return ((data ?? []) as any[]).flatMap((r) => {
-    const league = one<LeagueRef>(r.league);
-    const home = one<TeamRef>(r.home);
-    const away = one<TeamRef>(r.away);
-    if (!league || !home || !away) return [];
-    const preds = (r.match_predictions ?? []) as PredRef[];
-    const pred = preds.find((p) => p.is_prematch === opts.prematch) ?? preds[0] ?? null;
-    return [{
-      id: r.id,
-      kickoff_at: r.kickoff_at,
-      is_neutral: r.is_neutral,
-      home_goals: r.home_goals,
-      away_goals: r.away_goals,
-      league,
-      home,
-      away,
-      pred,
-      odds: (r.hkjc_odds?.[0] as OddsRef | undefined) ?? null,
-    }];
-  });
+  return (data ?? []).map((r) => mapMatchRow(r, opts.prematch)).filter((m): m is MatchItem => m !== null);
 }
 
 export function getUpcomingMatches() {
@@ -124,16 +133,20 @@ export function getResults(from: string, to: string) {
   return queryMatches({ status: "complete", from, to, asc: false, prematch: true });
 }
 
-async function fetchRankingsByType(sb: SupabaseClient, type: "Club" | "International") {
-  const { data: run } = await sb
-    .from("solver_runs").select("id, as_of").eq("team_type", type).order("as_of", { ascending: false }).limit(1).maybeSingle();
-  if (!run) return { updated_at: null, rows: [] as RankingRow[] };
+const EMPTY_GROUP = (avg_goal: number): RankingsGroup => ({ updated_at: null, avg_goal, home_adv: 0.14, rho: -0.05, rows: [] });
 
-  const [{ data: ratings }, { data: teams }] = await Promise.all([
+async function fetchRankingsByType(sb: SupabaseClient, type: "Club" | "International"): Promise<RankingsGroup> {
+  const fallback = EMPTY_GROUP(type === "Club" ? 0.3 : 0.25);
+  const { data: run } = await sb
+    .from("solver_runs").select("id, as_of, rho").eq("team_type", type).order("as_of", { ascending: false }).limit(1).maybeSingle();
+  if (!run) return fallback;
+
+  const [{ data: ratings }, { data: teams }, { data: lgs }] = await Promise.all([
     sb.from("team_ratings").select("solver_id, offence, defence, rating_linear, rank")
       .eq("run_id", run.id).eq("team_type", type).not("rank", "is", null).order("rank").limit(1500),
     sb.from("teams").select("id, solver_id, name_en, name_zh, country, transfermarkt_id, league:leagues(name_en, name_zh)")
       .eq("type", type).eq("in_team_rating", true).limit(2500),
+    sb.from("league_ratings").select("avg_goal, home_adv").eq("run_id", run.id),
   ]);
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -150,12 +163,20 @@ async function fetchRankingsByType(sb: SupabaseClient, type: "Club" | "Internati
       country: t.country, offence: r.offence, defence: r.defence, rating_linear: r.rating_linear,
     }];
   });
-  return { updated_at: run.as_of as string, rows };
+  const mean = (k: "avg_goal" | "home_adv", d: number) =>
+    lgs?.length ? lgs.reduce((s, x) => s + Number(x[k]), 0) / lgs.length : d;
+  return {
+    updated_at: run.as_of as string,
+    avg_goal: mean("avg_goal", fallback.avg_goal),
+    home_adv: mean("home_adv", fallback.home_adv),
+    rho: Number(run.rho),
+    rows,
+  };
 }
 
 export async function getRankings(): Promise<RankingsData> {
   const sb = getSupabase();
-  if (!sb) return { Club: { updated_at: null, rows: [] }, International: { updated_at: null, rows: [] } };
+  if (!sb) return { Club: EMPTY_GROUP(0.3), International: EMPTY_GROUP(0.25) };
   const [Club, International] = await Promise.all([fetchRankingsByType(sb, "Club"), fetchRankingsByType(sb, "International")]);
   return { Club, International };
 }
@@ -196,4 +217,119 @@ export async function getSimulations(): Promise<SimulationLeague[]> {
       }),
     };
   }).sort((a, b) => a.display_order - b.display_order || a.name_en.localeCompare(b.name_en));
+}
+
+export type TeamDetailData = {
+  team: TeamRef & { type: "Club" | "International"; country: string; league_en: string | null; league_zh: string | null };
+  history: Array<{ date: string; rating_linear: number; offence: number; defence: number; rank: number | null }>;
+  recent: MatchItem[];
+  upcoming: MatchItem[];
+};
+
+export async function getTeamDetail(teamId: number): Promise<TeamDetailData | null> {
+  const sb = getSupabase();
+  if (!sb || !Number.isFinite(teamId)) return null;
+  const { data: t } = await sb
+    .from("teams")
+    .select("id, solver_id, type, country, name_en, name_zh, transfermarkt_id, league:leagues(name_en, name_zh)")
+    .eq("id", teamId)
+    .maybeSingle();
+  if (!t) return null;
+
+  const [{ data: hist }, { data: recent }, { data: upcoming }] = await Promise.all([
+    sb.from("team_ratings")
+      .select("offence, defence, rating_linear, rank, run:solver_runs!inner(as_of)")
+      .eq("solver_id", t.solver_id)
+      .eq("team_type", t.type)
+      .order("run_id", { ascending: true })
+      .limit(60),
+    sb.from("matches").select(MATCH_SELECT)
+      .eq("status", "complete").or(`home_team_id.eq.${teamId},away_team_id.eq.${teamId}`)
+      .order("kickoff_at", { ascending: false }).limit(10),
+    sb.from("matches").select(MATCH_SELECT)
+      .eq("status", "incomplete").or(`home_team_id.eq.${teamId},away_team_id.eq.${teamId}`)
+      .gte("kickoff_at", new Date().toISOString())
+      .order("kickoff_at", { ascending: true }).limit(5),
+  ]);
+
+  const lg = one<{ name_en: string; name_zh: string | null }>(t.league as unknown as { name_en: string; name_zh: string | null } | null);
+  return {
+    team: {
+      id: t.id, type: t.type, country: t.country, name_en: t.name_en, name_zh: t.name_zh,
+      transfermarkt_id: t.transfermarkt_id, league_en: lg?.name_en ?? null, league_zh: lg?.name_zh ?? null,
+    },
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    history: ((hist ?? []) as any[]).map((h) => ({
+      date: (one<{ as_of: string }>(h.run)?.as_of ?? "").slice(0, 10),
+      rating_linear: h.rating_linear, offence: h.offence, defence: h.defence, rank: h.rank,
+    })),
+    recent: (recent ?? []).map((r) => mapMatchRow(r, true)).filter((m): m is MatchItem => m !== null),
+    upcoming: (upcoming ?? []).map((r) => mapMatchRow(r, false)).filter((m): m is MatchItem => m !== null),
+  };
+}
+
+export type CalibrationRow = {
+  period: string;
+  matches_count: number;
+  log_loss: number;
+  rps: number;
+  brier_score: number;
+  accuracy: number;
+  bins: Array<{ predicted: number; observed: number; count: number }>;
+  updated_at: string;
+};
+
+export async function getCalibration(): Promise<CalibrationRow[]> {
+  const sb = getSupabase();
+  if (!sb) return [];
+  const { data } = await sb.from("calibration_metrics").select("*").eq("scope", "all");
+  return (data ?? []) as CalibrationRow[];
+}
+
+export type ValuePickItem = {
+  match_id: number;
+  market: "HAD" | "HDC";
+  selection: string;
+  line: string | null;
+  model_prob: number;
+  hkjc_odds: number;
+  edge: number;
+  kelly_fraction: number;
+  kickoff_at: string;
+  league: LeagueRef;
+  home: TeamRef;
+  away: TeamRef;
+};
+
+export async function getValuePicks(): Promise<ValuePickItem[]> {
+  const sb = getSupabase();
+  if (!sb) return [];
+  const { data } = await sb
+    .from("value_picks")
+    .select(`
+      match_id, market, selection, line, model_prob, hkjc_odds, edge, kelly_fraction,
+      match:matches!inner(
+        kickoff_at, status,
+        league:leagues(id, name_en, name_zh, type, display_order),
+        home:teams!matches_home_team_id_fkey(id, name_en, name_zh, transfermarkt_id),
+        away:teams!matches_away_team_id_fkey(id, name_en, name_zh, transfermarkt_id)
+      )
+    `)
+    .eq("match.status", "incomplete")
+    .order("edge", { ascending: false })
+    .limit(100);
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return ((data ?? []) as any[]).flatMap((r) => {
+    const m = one<any>(r.match);
+    const league = one<LeagueRef>(m?.league);
+    const home = one<TeamRef>(m?.home);
+    const away = one<TeamRef>(m?.away);
+    if (!m || !league || !home || !away) return [];
+    return [{
+      match_id: r.match_id, market: r.market, selection: r.selection, line: r.line,
+      model_prob: r.model_prob, hkjc_odds: r.hkjc_odds, edge: r.edge, kelly_fraction: r.kelly_fraction,
+      kickoff_at: m.kickoff_at, league, home, away,
+    }];
+  });
 }

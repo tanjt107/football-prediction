@@ -1,9 +1,8 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Crest, EmptyState, ProbBar, Tabs, formatTime } from "@/components/Ui";
+import { EmptyState, ProbBar, Tabs, TeamLink, formatTime, matchOutcome } from "@/components/Ui";
 import { useApp } from "@/lib/i18n";
 import type { MatchItem } from "@/lib/supabase";
 
@@ -67,8 +66,7 @@ export function MatchListView({
           </div>
           <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
             {items.map((m) => {
-              const outcome = mode === "results" && m.home_goals != null && m.away_goals != null
-                ? (m.home_goals > m.away_goals ? "H" : m.home_goals < m.away_goals ? "A" : "D") : null;
+              const outcome = mode === "results" ? matchOutcome(m.home_goals, m.away_goals) : null;
               return (
                 <div key={m.id} className="grid grid-cols-1 items-center gap-3 px-4 py-3 md:grid-cols-[90px_1fr_110px_180px_120px]">
                   <div className="flex items-center gap-1.5 text-xs tabular-nums text-slate-500">
@@ -76,19 +74,13 @@ export function MatchListView({
                     {m.is_neutral ? <span className="rounded bg-slate-200 px-1 text-[10px] dark:bg-slate-800">N</span> : null}
                   </div>
                   <div className="flex items-center gap-3">
-                    <Link href={`/teams/${m.home.id}`} className="flex min-w-0 flex-1 items-center justify-end gap-2 text-right text-sm font-medium hover:underline">
-                      <span className="truncate">{pickName(m.home.name_en, m.home.name_zh)}</span>
-                      <Crest id={m.home.transfermarkt_id} name={m.home.name_en} />
-                    </Link>
+                    <TeamLink team={m.home} reverse className="flex-1 justify-end text-sm" />
                     {outcome ? (
                       <span className="shrink-0 rounded-md bg-slate-900 px-2.5 py-0.5 text-sm font-bold tabular-nums text-white dark:bg-slate-100 dark:text-slate-950">
                         {m.home_goals} - {m.away_goals}
                       </span>
                     ) : <span className="shrink-0 text-xs text-slate-400">vs</span>}
-                    <Link href={`/teams/${m.away.id}`} className="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium hover:underline">
-                      <Crest id={m.away.transfermarkt_id} name={m.away.name_en} />
-                      <span className="truncate">{pickName(m.away.name_en, m.away.name_zh)}</span>
-                    </Link>
+                    <TeamLink team={m.away} className="flex-1 text-sm" />
                   </div>
                   <div className="text-center text-xs tabular-nums text-slate-500">
                     {m.pred ? `${m.pred.home_exp.toFixed(2)} - ${m.pred.away_exp.toFixed(2)}` : "—"}
