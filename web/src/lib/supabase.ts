@@ -157,16 +157,21 @@ export async function getTeamDetail(teamId: number): Promise<TeamDetailData | nu
   const { data: t } = await sb.from("teams").select("id, solver_id, type, country, name_en, name_zh, transfermarkt_id, league:leagues(name_en, name_zh)").eq("id", teamId).maybeSingle();
   if (!t) return null;
 
-  const [{ data: hist }, { data: recent }, { data: upcoming }] = await Promise.all([
-    sb.from("team_ratings").select("offence, defence, rating_linear, rank, run:solver_runs!inner(as_of)").eq("solver_id", t.solver_id).eq("team_type", t.type).order("run_id").limit(60),
+  const [hist, { data: recent }, { data: upcoming }] = await Promise.all([
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    fetchAll<any>((a, b) => sb.from("team_ratings").select("offence, defence, rating_linear, rank, run:solver_runs!inner(as_of)").eq("solver_id", t.solver_id).eq("team_type", t.type).range(a, b)),
     sb.from("matches").select(MATCH_SELECT).eq("status", "complete").or(`home_team_id.eq.${teamId},away_team_id.eq.${teamId}`).order("kickoff_at", { ascending: false }).limit(10),
     sb.from("matches").select(MATCH_SELECT).eq("status", "incomplete").or(`home_team_id.eq.${teamId},away_team_id.eq.${teamId}`).gte("kickoff_at", new Date().toISOString()).order("kickoff_at").limit(5),
   ]);
   const lg = one<{ name_en: string; name_zh: string | null }>(t.league as unknown as { name_en: string; name_zh: string | null } | null);
+  const byDay = new Map<string, { date: string; rating_linear: number; offence: number; defence: number; rank: number | null }>();
+  for (const h of hist.sort((a, b) => (one<{ as_of: string }>(a.run)?.as_of ?? "").localeCompare(one<{ as_of: string }>(b.run)?.as_of ?? ""))) {
+    const date = (one<{ as_of: string }>(h.run)?.as_of ?? "").slice(0, 10);
+    if (date) byDay.set(date, { date, rating_linear: h.rating_linear, offence: h.offence, defence: h.defence, rank: h.rank });
+  }
   return {
     team: { id: t.id, type: t.type, country: t.country, name_en: t.name_en, name_zh: t.name_zh, transfermarkt_id: t.transfermarkt_id, league_en: lg?.name_en ?? null, league_zh: lg?.name_zh ?? null },
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    history: ((hist ?? []) as any[]).map((h) => ({ date: (one<{ as_of: string }>(h.run)?.as_of ?? "").slice(0, 10), rating_linear: h.rating_linear, offence: h.offence, defence: h.defence, rank: h.rank })),
+    history: [...byDay.values()],
     recent: (recent ?? []).map((r) => mapMatchRow(r, true)).filter((m): m is MatchItem => m !== null),
     upcoming: (upcoming ?? []).map((r) => mapMatchRow(r, false)).filter((m): m is MatchItem => m !== null),
   };

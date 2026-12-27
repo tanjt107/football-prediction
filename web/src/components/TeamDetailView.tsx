@@ -1,6 +1,7 @@
 "use client";
 
-import { Crest, LeagueLogo, ProbBar, TeamLink, expGoalRate, formatTime, matchOutcome, spiScore } from "@/components/Ui";
+import { useState } from "react";
+import { Crest, LeagueLogo, ProbBar, Tabs, TeamLink, expGoalRate, formatTime, matchOutcome, spiScore } from "@/components/Ui";
 import { useApp } from "@/lib/i18n";
 import type { MatchItem, TeamDetailData } from "@/lib/supabase";
 
@@ -18,7 +19,7 @@ function Sparkline({ points }: { points: Array<{ date: string; value: number }> 
     <svg viewBox={`0 0 ${W} ${H}`} className="h-36 w-full">
       <path d={d} fill="none" stroke="currentColor" strokeWidth="2.5" className="text-emerald-500" />
       <text x={pad} y={14} className="fill-slate-400 text-[10px]">{max.toFixed(1)}</text>
-      <text x={pad} y={H - 4} className="fill-slate-400 text-[10px]">{min.toFixed(1)}</text>
+      <text x={pad} y={H - 4} className="fill-slate-400 text-[10px]">{points[0].date} ({min.toFixed(1)})</text>
       <text x={W - pad} y={H - 4} textAnchor="end" className="fill-slate-400 text-[10px]">{points[points.length - 1].date}</text>
     </svg>
   );
@@ -56,7 +57,10 @@ function MatchRows({ items, showScore }: { items: MatchItem[]; showScore: boolea
 
 export function TeamDetailView({ data }: { data: TeamDetailData }) {
   const { t, pickName } = useApp();
+  const [range, setRange] = useState<"1y" | "3y">(data.team.type === "International" ? "3y" : "1y");
   const latest = data.history[data.history.length - 1];
+  const cutoff = latest ? new Date(new Date(latest.date).getTime() - (range === "1y" ? 365 : 1100) * 86400_000).toISOString().slice(0, 10) : "";
+  const chartPoints = data.history.filter((h) => h.date >= cutoff);
 
   return (
     <div className="space-y-5">
@@ -82,8 +86,15 @@ export function TeamDetailView({ data }: { data: TeamDetailData }) {
 
       {data.history.length >= 2 ? (
         <section className="card p-4">
-          <h2 className="mb-2 text-sm font-semibold">{t("ratingHistory")}</h2>
-          <Sparkline points={data.history.map((h) => ({ date: h.date, value: spiScore(h.rating_linear) }))} />
+          <div className="mb-2 flex items-center justify-between">
+            <h2 className="text-sm font-semibold">{t("ratingHistory")}</h2>
+            <Tabs value={range} onChange={setRange} options={[{ value: "1y", label: "1Y" }, { value: "3y", label: "3Y" }]} />
+          </div>
+          {chartPoints.length >= 2 ? (
+            <Sparkline points={chartPoints.map((h) => ({ date: h.date, value: spiScore(h.rating_linear) }))} />
+          ) : (
+            <p className="py-8 text-center text-xs text-slate-400">{t("noData")}</p>
+          )}
         </section>
       ) : null}
 

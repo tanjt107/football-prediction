@@ -92,12 +92,22 @@ def run_solve(db: Database, team_type: Literal["Club", "International"]) -> None
         min_team_matches=8 if team_type == "Club" else 3,
         min_league_bridges=4 if team_type == "Club" else 1,
     )
-    run_id = int(
-        db.fetch_one(
-            "insert into public.solver_runs (team_type, config_id, as_of, rho, converged) values (%s,%s,%s,%s,%s) returning id",
-            (team_type, config_id, now, res.rho, res.converged),
-        )["id"]
+    today_run = db.fetch_one(
+        "select id from public.solver_runs where team_type = %s and (as_of at time zone 'UTC')::date = %s order by as_of desc limit 1",
+        (team_type, now.date()),
     )
+    if today_run:
+        run_id = int(today_run["id"])
+        db.execute("update public.solver_runs set config_id=%s, as_of=%s, rho=%s, converged=%s where id=%s", (config_id, now, res.rho, res.converged, run_id))
+        db.execute("delete from public.league_ratings where run_id = %s", (run_id,))
+        db.execute("delete from public.team_ratings where run_id = %s", (run_id,))
+    else:
+        run_id = int(
+            db.fetch_one(
+                "insert into public.solver_runs (team_type, config_id, as_of, rho, converged) values (%s,%s,%s,%s,%s) returning id",
+                (team_type, config_id, now, res.rho, res.converged),
+            )["id"]
+        )
     db.executemany(
         "insert into public.league_ratings (run_id, division, avg_goal, home_adv) values (%s,%s,%s,%s)",
         [(run_id, lg.division, lg.avg_goal, lg.home_adv) for lg in res.leagues],
@@ -313,14 +323,33 @@ def run_backfill_calibration(db: Database, months: int = 36) -> None:
     samples: list[tuple[datetime, list[float], int]] = []
     preds: list[tuple] = []
     for team_type in ("Club", "International"):
-        _, params = _active_params(db, team_type)
+        config_id, params = _active_params(db, team_type)
         matches, teams = _load_inputs(db, team_type)
+        rated_ids = {str(r["solver_id"]) for r in db.fetch_all("select distinct solver_id from public.teams where type = %s and in_team_rating", (team_type,))}
+        existing_dates = [r["as_of"] for r in db.fetch_all("select as_of from public.solver_runs where team_type = %s", (team_type,))]
         for c in cutoffs:
             train = [m for m in matches if m.kickoff_at < c]
             val = [m for m in matches if c <= m.kickoff_at < c + timedelta(days=30)]
             if len(train) < 30 or not val:
                 continue
-            fit = fit_dixon_coles(train, teams, as_of=c, params=params)
+            fit = fit_dixon_coles(
+                train, teams, as_of=c, params=params,
+                min_team_matches=8 if team_type == "Club" else 3,
+                min_league_bridges=4 if team_type == "Club" else 1,
+            )
+            if not any(abs((d - c).total_seconds()) < 15 * 86400 for d in existing_dates):
+                run_id = int(
+                    db.fetch_one(
+                        "insert into public.solver_runs (team_type, config_id, as_of, rho, converged) values (%s,%s,%s,%s,%s) returning id",
+                        (team_type, config_id, c, fit.rho, fit.converged),
+                    )["id"]
+                )
+                snap = [t for t in fit.teams if not rated_ids or t.id in rated_ids]
+                db.executemany(
+                    "insert into public.team_ratings (run_id, solver_id, team_type, offence, defence, rating, rating_linear, rank) values (%s,%s,%s,%s,%s,%s,%s,%s)",
+                    [(run_id, t.id, team_type, t.offence, t.defence, t.rating, t.rating_linear, t.rank) for t in snap],
+                )
+                existing_dates.append(c)
             lg_map, tm_map = {lg.division: lg for lg in fit.leagues}, {t.id: t for t in fit.teams}
             for m in val:
                 if not ((lg := lg_map.get(m.division)) and (ht := tm_map.get(m.home_id)) and (at := tm_map.get(m.away_id))):
@@ -338,4 +367,4 @@ def run_backfill_calibration(db: Database, months: int = 36) -> None:
             """,
             preds[i : i + 2000],
         )
-    logging.info("Backfilled %dm walk-forward calibration: %d matches saved", months, len(preds))
+    logging.info("Backfilled %dm walk-forward calibration + history: %d matches saved", months, len(preds))
