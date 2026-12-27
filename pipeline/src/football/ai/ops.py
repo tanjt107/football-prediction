@@ -15,7 +15,7 @@ from football.model.simulator import SimMatch, SimTeam, simulate_knockout_bracke
 
 class TeamEnrichment(BaseModel):
     team_id: int
-    name_zh: str
+    name_zh: str | None = None
     hkjc_id: str | None = None
     transfermarkt_id: int | None = None
 
@@ -26,7 +26,7 @@ class TeamEnrichmentBatch(BaseModel):
 
 class LeagueEnrichment(BaseModel):
     league_id: int
-    name_zh: str
+    name_zh: str | None = None
     hkjc_id: str | None = None
     transfermarkt_id: str | None = None
     display_order: int = 50
@@ -44,6 +44,14 @@ class SimConfigSpec(BaseModel):
     relegation_spots: int = Field(default=3, ge=0, le=8)
     round_names: list[str] = Field(default_factory=list)
     two_legs_rounds: list[str] = Field(default_factory=list)
+
+
+class SimConfigItem(SimConfigSpec):
+    league_id: int
+
+
+class SimConfigBatch(BaseModel):
+    items: list[SimConfigItem]
 
 
 def validate_sim_config_dry_run(spec: SimConfigSpec) -> bool:
@@ -122,7 +130,7 @@ def resolve_unmatched_entities(db: Database, llm: LLMClient, batch_size: int = 2
                 items.append({**lg, "wikidata_tm_id": tm_id, "wikidata_zh": wd_zh})
             try:
                 res = llm.complete_json(
-                    "Map competitions to HK Traditional Chinese names (prefer hkjc_tournaments or existing name_zh, fallback wikidata_zh), HKJC code, Transfermarkt slug ID, display_order (1=HKPL, 10-20=top leagues, 50=other), and is_simulate (preserve existing true).",
+                    "Map competitions to HK Traditional Chinese names (always provide name_zh; prefer hkjc_tournaments or existing name_zh, fallback wikidata_zh or HK translation), HKJC code, Transfermarkt slug ID, display_order (1=HKPL, 10-20=top leagues, 50=other), and is_simulate (preserve existing true). Only use null for hkjc_id/transfermarkt_id if uncertain.",
                     json.dumps({"leagues": items, "hkjc_tournaments": hkjc_lgs}, ensure_ascii=False),
                     LeagueEnrichmentBatch,
                 )
@@ -163,7 +171,7 @@ def resolve_unmatched_entities(db: Database, llm: LLMClient, batch_size: int = 2
                 items.append({**t, "wikidata_tm_id": tm_id, "wikidata_zh": wd_zh})
             try:
                 res = llm.complete_json(
-                    "Map teams to HK Traditional Chinese names (prefer hkjc_teams or existing name_zh, fallback wikidata_zh), HKJC IDs, and numeric Transfermarkt IDs. Use null if uncertain.",
+                    "Map teams to HK Traditional Chinese names (always provide name_zh; prefer hkjc_teams or existing name_zh, fallback wikidata_zh or HK transliteration), HKJC IDs, and numeric Transfermarkt IDs. Only use null for hkjc_id/transfermarkt_id if uncertain.",
                     json.dumps({"teams": items, "hkjc_teams": hkjc_tms}, ensure_ascii=False),
                     TeamEnrichmentBatch,
                 )
@@ -178,18 +186,20 @@ def resolve_unmatched_entities(db: Database, llm: LLMClient, batch_size: int = 2
 
 def ensure_simulation_configs(db: Database, llm: LLMClient) -> None:
     missing = db.fetch_all(
-        "select id, footystats_name, country, type, format, is_league from public.leagues where is_simulate and season_status != 'Completed' and sim_config is null"
+        "select id as league_id, footystats_name, country, type, format, is_league from public.leagues where is_simulate and season_status != 'Completed' and sim_config is null"
     )
-    for lg in missing:
-        try:
-            spec = llm.complete_json(
-                "Return simulation config (league, split, groups, or knockout) with top_spots, relegation_spots, split_size if split league, and knockout round_names.",
-                json.dumps(lg, ensure_ascii=False),
-                SimConfigSpec,
-            )
-            if validate_sim_config_dry_run(spec):
-                db.execute("update public.leagues set sim_config = %s where id = %s", (spec.model_dump(), lg["id"]))
+    if not missing:
+        return
+    try:
+        batch = llm.complete_json(
+            "For each league, return simulation config (league, split, groups, or knockout) with top_spots, relegation_spots, split_size if split league (e.g. HKPL/Scotland), and knockout round_names.",
+            json.dumps(missing, ensure_ascii=False),
+            SimConfigBatch,
+        )
+        for item in batch.items:
+            if validate_sim_config_dry_run(item):
+                db.execute("update public.leagues set sim_config = %s where id = %s", (item.model_dump(exclude={"league_id"}), item.league_id))
             else:
-                logging.warning("Rejected invalid AI sim_config for %s", lg["footystats_name"])
-        except Exception as exc:
-            logging.warning("Sim config generation skipped for %s: %s", lg["footystats_name"], exc)
+                logging.warning("Rejected invalid AI sim_config for league_id=%s", item.league_id)
+    except Exception as exc:
+        logging.warning("Sim config generation skipped: %s", exc)
