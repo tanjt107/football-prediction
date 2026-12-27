@@ -12,19 +12,24 @@ export function MatchupView({ data }: { data: RankingsData }) {
   const [homeLeague, setHomeLeague] = useState("");
   const [awayLeague, setAwayLeague] = useState("");
   const group = data[teamType];
-  const allTeams = group.rows;
+  const allTeams = useMemo(
+    () => (teamType === "Club" ? group.rows.filter((r) => r.league_en !== null) : group.rows),
+    [group.rows, teamType]
+  );
 
   const leagues = useMemo(() => {
-    const map = new Map<string, string>();
+    const map = new Map<string, { label: string; order: number }>();
     for (const r of allTeams) {
-      const key = r.league_en ?? r.country;
-      if (!map.has(key)) map.set(key, r.league_en ? pickName(r.league_en, r.league_zh) : r.country);
+      if (!r.league_en) continue;
+      if (!map.has(r.league_en)) map.set(r.league_en, { label: pickName(r.league_en, r.league_zh), order: r.league_order });
     }
-    return [...map.entries()].sort((a, b) => a[1].localeCompare(b[1]));
+    return [...map.entries()]
+      .sort((a, b) => a[1].order - b[1].order || a[1].label.localeCompare(b[1].label))
+      .map(([k, v]) => [k, v.label] as const);
   }, [allTeams, pickName]);
 
-  const homeList = useMemo(() => (homeLeague ? allTeams.filter((r) => (r.league_en ?? r.country) === homeLeague) : allTeams), [allTeams, homeLeague]);
-  const awayList = useMemo(() => (awayLeague ? allTeams.filter((r) => (r.league_en ?? r.country) === awayLeague) : allTeams), [allTeams, awayLeague]);
+  const homeList = useMemo(() => (homeLeague ? allTeams.filter((r) => r.league_en === homeLeague) : allTeams), [allTeams, homeLeague]);
+  const awayList = useMemo(() => (awayLeague ? allTeams.filter((r) => r.league_en === awayLeague) : allTeams), [allTeams, awayLeague]);
 
   const [homeId, setHomeId] = useState<number>(allTeams[0]?.team_id ?? 0);
   const [awayId, setAwayId] = useState<number>(allTeams[1]?.team_id ?? 0);

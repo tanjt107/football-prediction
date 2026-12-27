@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { EmptyState, ProbBar, Tabs, TeamLink, formatTime, matchOutcome } from "@/components/Ui";
+import { EmptyState, LeagueLogo, ProbBar, Tabs, TeamLink, formatTime, matchOutcome } from "@/components/Ui";
 import { useApp } from "@/lib/i18n";
 import type { MatchItem } from "@/lib/supabase";
 
@@ -61,21 +61,24 @@ export function MatchListView({
       {grouped.length === 0 ? <EmptyState /> : grouped.map(({ league, items }) => (
         <section key={league.id} className="card">
           <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/80 px-4 py-2.5 dark:border-slate-800 dark:bg-slate-900">
-            <h2 className="text-sm font-semibold">{pickName(league.name_en, league.name_zh)}</h2>
+            <h2 className="flex items-center gap-2 text-sm font-semibold">
+              <LeagueLogo id={league.transfermarkt_id} name={league.name_en} size={20} />
+              <span>{pickName(league.name_en, league.name_zh)}</span>
+            </h2>
             <span className="text-xs text-slate-400">{items.length}</span>
           </div>
-          <div className="hidden grid-cols-[88px_1fr_108px_176px_142px] gap-3 border-b border-slate-100 px-4 py-1.5 text-[11px] font-medium text-slate-400 dark:border-slate-800/80 md:grid">
+          <div className="hidden grid-cols-[88px_1fr_104px_176px_176px] gap-3 border-b border-slate-100 px-4 py-1.5 text-[11px] font-medium text-slate-400 dark:border-slate-800/80 md:grid">
             <span></span>
             <span className="text-center">{t("matches")}</span>
             <span className="text-center">{t("expGoals")}</span>
             <span className="text-center">{t("winProb")}</span>
-            <span className="text-right">{t("hkjcOdds")}</span>
+            <span className="text-center">{t("hkjcOdds")}</span>
           </div>
           <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
             {items.map((m) => {
               const outcome = mode === "results" ? matchOutcome(m.home_goals, m.away_goals) : null;
               return (
-                <div key={m.id} className="grid grid-cols-1 items-center gap-3 px-4 py-3 md:grid-cols-[88px_1fr_108px_176px_142px]">
+                <div key={m.id} className="grid grid-cols-1 items-center gap-3 px-4 py-3 md:grid-cols-[88px_1fr_104px_176px_176px]">
                   <div className="flex items-center gap-1.5 text-xs tabular-nums text-slate-500">
                     <span>{formatTime(m.kickoff_at)}</span>
                     {m.is_neutral ? <span className="rounded bg-slate-200 px-1 text-[10px] dark:bg-slate-800">N</span> : null}
@@ -93,10 +96,14 @@ export function MatchListView({
                     {m.pred ? `${m.pred.home_exp.toFixed(2)} - ${m.pred.away_exp.toFixed(2)}` : "—"}
                   </div>
                   <ProbBar h={m.pred?.prob_home ?? null} d={m.pred?.prob_draw ?? null} a={m.pred?.prob_away ?? null} highlight={outcome} />
-                  <div className="text-right text-xs font-medium tabular-nums text-slate-700 dark:text-slate-200">
-                    {m.odds?.had_h && m.odds.had_d && m.odds.had_a
-                      ? `${m.odds.had_h.toFixed(2)} / ${m.odds.had_d.toFixed(2)} / ${m.odds.had_a.toFixed(2)}`
-                      : <span className="text-slate-400">—</span>}
+                  <div className="grid grid-cols-3 gap-1 text-center text-xs font-semibold tabular-nums">
+                    {m.odds?.had_h && m.odds.had_d && m.odds.had_a ? (
+                      [m.odds.had_h, m.odds.had_d, m.odds.had_a].map((v, i) => (
+                        <span key={i} className="rounded-md bg-slate-100 px-1.5 py-1 text-slate-800 dark:bg-slate-800 dark:text-slate-100">
+                          {v.toFixed(2)}
+                        </span>
+                      ))
+                    ) : <span className="col-span-3 text-slate-400">—</span>}
                   </div>
                 </div>
               );

@@ -55,6 +55,8 @@ const DICT = {
   accuracy: { zh: "命中率", en: "Accuracy" },
   reliabilityCurve: { zh: "預測校準曲線", en: "Reliability Curve" },
   market: { zh: "盤口", en: "Market" },
+  had: { zh: "主客和", en: "HAD" },
+  hdc: { zh: "讓球", en: "HDC" },
   selection: { zh: "選項", en: "Pick" },
   modelProb: { zh: "模型機率", en: "Model" },
   edge: { zh: "優勢", en: "Edge" },

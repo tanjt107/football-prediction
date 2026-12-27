@@ -87,7 +87,11 @@ def run_solve(db: Database, team_type: Literal["Club", "International"]) -> None
     if not matches:
         return
 
-    res = fit_dixon_coles(matches, teams, as_of=now, params=params)
+    res = fit_dixon_coles(
+        matches, teams, as_of=now, params=params,
+        min_team_matches=8 if team_type == "Club" else 3,
+        min_league_bridges=4 if team_type == "Club" else 1,
+    )
     run_id = int(
         db.fetch_one(
             "insert into public.solver_runs (team_type, config_id, as_of, rho, converged) values (%s,%s,%s,%s,%s) returning id",
@@ -274,6 +278,8 @@ def run_backfill_calibration(db: Database, months: int = 18) -> None:
     now = datetime.now(timezone.utc)
     cutoffs = [now - timedelta(days=30 * k) for k in range(months, 0, -1)]
     samples: list[tuple[datetime, list[float], int]] = []
+    recent_preds: list[tuple] = []
+    recent_since = now - timedelta(days=30)
     for team_type in ("Club", "International"):
         _, params = _active_params(db, team_type)
         matches, teams = _load_inputs(db, team_type)
@@ -290,5 +296,15 @@ def run_backfill_calibration(db: Database, months: int = 18) -> None:
                 he, ae = expected_goals(lg.avg_goal, lg.home_adv, ht.offence, ht.defence, at.offence, at.defence, m.is_neutral)
                 ph, pd, pa = match_probs(he, ae, "0", fit.rho)
                 samples.append((m.kickoff_at, [ph, pd, pa], 0 if m.home_goals > m.away_goals else 2 if m.home_goals < m.away_goals else 1))
+                if m.kickoff_at >= recent_since:
+                    recent_preds.append((m.id, True, None, round(he, 3), round(ae, 3), round(ph, 4), round(pd, 4), round(pa, 4)))
     _save_calibration(db, samples, now)
-    logging.info("Backfilled walk-forward calibration from %d out-of-sample matches", len(samples))
+    if recent_preds:
+        db.executemany(
+            """
+            insert into public.match_predictions (match_id, is_prematch, run_id, home_exp, away_exp, prob_home, prob_draw, prob_away, updated_at)
+            values (%s,%s,%s,%s,%s,%s,%s,%s,now()) on conflict (match_id, is_prematch) do nothing
+            """,
+            recent_preds,
+        )
+    logging.info("Backfilled walk-forward calibration from %d matches (%d recent results preds)", len(samples), len(recent_preds))

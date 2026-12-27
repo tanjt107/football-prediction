@@ -1,15 +1,15 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
 export type TeamRef = { id: number; name_en: string; name_zh: string | null; transfermarkt_id: number | null };
-export type LeagueRef = { id: number; name_en: string; name_zh: string | null; type: "Club" | "International"; display_order: number };
+export type LeagueRef = { id: number; name_en: string; name_zh: string | null; type: "Club" | "International"; display_order: number; transfermarkt_id: string | null };
 export type PredRef = { is_prematch: boolean; home_exp: number; away_exp: number; prob_home: number; prob_draw: number; prob_away: number };
 export type OddsRef = { had_h: number | null; had_d: number | null; had_a: number | null; hdc_line: string | null; hdc_h: number | null; hdc_a: number | null };
 export type MatchItem = { id: number; kickoff_at: string; is_neutral: boolean; home_goals: number | null; away_goals: number | null; league: LeagueRef; home: TeamRef; away: TeamRef; pred: PredRef | null; odds: OddsRef | null };
-export type RankingRow = { team_id: number; solver_id: string; rank: number; name_en: string; name_zh: string | null; transfermarkt_id: number | null; league_en: string | null; league_zh: string | null; country: string; offence: number; defence: number; rating_linear: number };
+export type RankingRow = { team_id: number; solver_id: string; rank: number; name_en: string; name_zh: string | null; transfermarkt_id: number | null; league_en: string | null; league_zh: string | null; league_order: number; country: string; offence: number; defence: number; rating_linear: number };
 export type RankingsGroup = { updated_at: string | null; avg_goal: number; home_adv: number; rho: number; rows: RankingRow[] };
 export type RankingsData = Record<"Club" | "International", RankingsGroup>;
 export type SimulationRow = { team_id: number; name_en: string; name_zh: string | null; transfermarkt_id: number | null; rating_linear: number | null; expected_points: number; expected_gd: number; positions: Record<string, number>; rounds: Record<string, number> };
-export type SimulationLeague = { league_id: number; name_en: string; name_zh: string | null; display_order: number; position_count: number; round_columns: string[]; top_spots: number; playoff_spots: number; relegation_spots: number; rel_playoff_spots: number; updated_at: string; rows: SimulationRow[] };
+export type SimulationLeague = { league_id: number; name_en: string; name_zh: string | null; transfermarkt_id: string | null; display_order: number; position_count: number; round_columns: string[]; top_spots: number; playoff_spots: number; relegation_spots: number; rel_playoff_spots: number; updated_at: string; rows: SimulationRow[] };
 export type TeamDetailData = { team: TeamRef & { type: "Club" | "International"; country: string; league_en: string | null; league_zh: string | null }; history: Array<{ date: string; rating_linear: number; offence: number; defence: number; rank: number | null }>; recent: MatchItem[]; upcoming: MatchItem[] };
 export type CalibrationRow = { period: string; matches_count: number; log_loss: number; rps: number; brier_score: number; accuracy: number; bins: Array<{ predicted: number; observed: number; count: number }>; updated_at: string };
 export type ValuePickItem = { match_id: number; market: "HAD" | "HDC"; selection: string; line: string | null; model_prob: number; hkjc_odds: number; edge: number; kelly_fraction: number; kickoff_at: string; league: LeagueRef; home: TeamRef; away: TeamRef };
@@ -36,7 +36,7 @@ async function fetchAll<T = any>(build: (from: number, to: number) => any): Prom
 
 const MATCH_SELECT = `
   id, kickoff_at, is_neutral, home_goals, away_goals,
-  league:leagues(id, name_en, name_zh, type, display_order),
+  league:leagues(id, name_en, name_zh, type, display_order, transfermarkt_id),
   home:teams!matches_home_team_id_fkey(id, name_en, name_zh, transfermarkt_id),
   away:teams!matches_away_team_id_fkey(id, name_en, name_zh, transfermarkt_id),
   match_predictions(is_prematch, home_exp, away_exp, prob_home, prob_draw, prob_away),
@@ -79,7 +79,7 @@ async function fetchRankingsByType(sb: SupabaseClient, type: "Club" | "Internati
 
   const [ratings, teams, { data: lgs }] = await Promise.all([
     fetchAll((a, b) => sb.from("team_ratings").select("solver_id, offence, defence, rating_linear, rank").eq("run_id", run.id).eq("team_type", type).not("rank", "is", null).order("rank").range(a, b)),
-    fetchAll((a, b) => sb.from("teams").select("id, solver_id, name_en, name_zh, country, transfermarkt_id, league:leagues(name_en, name_zh)").eq("type", type).eq("in_team_rating", true).order("id").range(a, b)),
+    fetchAll((a, b) => sb.from("teams").select("id, solver_id, name_en, name_zh, country, transfermarkt_id, league:leagues(name_en, name_zh, display_order)").eq("type", type).eq("in_team_rating", true).order("id").range(a, b)),
     sb.from("league_ratings").select("avg_goal, home_adv").eq("run_id", run.id),
   ]);
 
@@ -90,11 +90,11 @@ async function fetchRankingsByType(sb: SupabaseClient, type: "Club" | "Internati
   const rows: RankingRow[] = ratings.flatMap((r) => {
     const t = bySolver.get(r.solver_id);
     if (!t) return [];
-    const lg = one<{ name_en: string; name_zh: string | null }>(t.league);
+    const lg = one<{ name_en: string; name_zh: string | null; display_order: number }>(t.league);
     return [{
       team_id: t.id, solver_id: r.solver_id, rank: r.rank, name_en: t.name_en, name_zh: t.name_zh,
       transfermarkt_id: t.transfermarkt_id, league_en: lg?.name_en ?? null, league_zh: lg?.name_zh ?? null,
-      country: t.country, offence: r.offence, defence: r.defence, rating_linear: r.rating_linear,
+      league_order: lg?.display_order ?? 99, country: t.country, offence: r.offence, defence: r.defence, rating_linear: r.rating_linear,
     }];
   });
   const mean = (k: "avg_goal" | "home_adv", d: number) => (lgs?.length ? lgs.reduce((s, x) => s + Number(x[k]), 0) / lgs.length : d);
@@ -112,7 +112,7 @@ export async function getSimulations(): Promise<SimulationLeague[]> {
   const sb = getSupabase();
   if (!sb) return [];
   const { data: sims } = await sb.from("simulations")
-    .select("league_id, rows, round_columns, position_count, updated_at, league:leagues!inner(id, name_en, name_zh, season_status, display_order, sim_config)")
+    .select("league_id, rows, round_columns, position_count, updated_at, league:leagues!inner(id, name_en, name_zh, transfermarkt_id, season_status, display_order, sim_config)")
     .neq("league.season_status", "Completed");
   if (!sims?.length) return [];
 
@@ -123,9 +123,9 @@ export async function getSimulations(): Promise<SimulationLeague[]> {
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return (sims as any[]).map((s) => {
-    const lg = one<{ name_en: string; name_zh: string | null; display_order: number; sim_config?: { top_spots?: number; playoff_spots?: number; relegation_spots?: number; rel_playoff_spots?: number } | null }>(s.league)!;
+    const lg = one<{ name_en: string; name_zh: string | null; transfermarkt_id: string | null; display_order: number; sim_config?: { top_spots?: number; playoff_spots?: number; relegation_spots?: number; rel_playoff_spots?: number } | null }>(s.league)!;
     return {
-      league_id: s.league_id, name_en: lg.name_en, name_zh: lg.name_zh, display_order: lg.display_order,
+      league_id: s.league_id, name_en: lg.name_en, name_zh: lg.name_zh, transfermarkt_id: lg.transfermarkt_id, display_order: lg.display_order,
       position_count: s.position_count ?? 0, round_columns: s.round_columns ?? [],
       top_spots: lg.sim_config?.top_spots ?? 4, playoff_spots: lg.sim_config?.playoff_spots ?? 0,
       relegation_spots: lg.sim_config?.relegation_spots ?? 3, rel_playoff_spots: lg.sim_config?.rel_playoff_spots ?? 0, updated_at: s.updated_at,
@@ -175,7 +175,7 @@ export async function getValuePicks(): Promise<ValuePickItem[]> {
   if (!sb) return [];
   const { data } = await sb.from("value_picks")
     .select(`match_id, market, selection, line, model_prob, hkjc_odds, edge, kelly_fraction,
-      match:matches!inner(kickoff_at, status, league:leagues(id, name_en, name_zh, type, display_order),
+      match:matches!inner(kickoff_at, status, league:leagues(id, name_en, name_zh, type, display_order, transfermarkt_id),
         home:teams!matches_home_team_id_fkey(id, name_en, name_zh, transfermarkt_id),
         away:teams!matches_away_team_id_fkey(id, name_en, name_zh, transfermarkt_id))`)
     .eq("match.status", "incomplete").order("edge", { ascending: false }).limit(100);

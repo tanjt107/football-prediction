@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { Crest, EmptyState, formatTime, heatBg, spiScore } from "@/components/Ui";
+import { Crest, EmptyState, LeagueLogo, formatTime, heatBg, spiScore } from "@/components/Ui";
 import { useApp } from "@/lib/i18n";
 import type { SimulationLeague, SimulationRow } from "@/lib/supabase";
 
@@ -86,13 +86,14 @@ export function SimulationsView({ leagues }: { leagues: SimulationLeague[] }) {
               key={l.league_id}
               type="button"
               onClick={() => { setSelectedId(l.league_id); setSortCol("win"); setSortDesc(true); }}
-              className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+              className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
                 l.league_id === active.league_id
                   ? "border-slate-900 bg-slate-900 text-white dark:border-white dark:bg-white dark:text-slate-950"
                   : "border-slate-200 bg-white text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
               }`}
             >
-              {pickName(l.name_en, l.name_zh)}
+              <LeagueLogo id={l.transfermarkt_id} name={l.name_en} size={16} />
+              <span>{pickName(l.name_en, l.name_zh)}</span>
             </button>
           ))}
         </div>
@@ -128,15 +129,15 @@ export function SimulationsView({ leagues }: { leagues: SimulationLeague[] }) {
                     <span className="whitespace-nowrap">{pickName(r.name_en, r.name_zh)}</span>
                   </Link>
                 </td>
-                <td className="px-3 py-2.5 text-right text-xs font-medium text-slate-500">
+                <td className="px-3 py-2.5 text-right text-sm font-medium text-slate-500">
                   {r.rating_linear != null ? spiScore(r.rating_linear).toFixed(1) : "—"}
                 </td>
-                <td className="px-3 py-2.5 text-right font-semibold">{r.expected_points.toFixed(1)}</td>
-                <td className="px-3 py-2.5 text-right text-xs text-slate-500">{r.expected_gd >= 0 ? `+${r.expected_gd.toFixed(1)}` : r.expected_gd.toFixed(1)}</td>
+                <td className="px-3 py-2.5 text-right text-sm font-semibold">{r.expected_points.toFixed(1)}</td>
+                <td className="px-3 py-2.5 text-right text-sm text-slate-500">{r.expected_gd >= 0 ? `+${r.expected_gd.toFixed(1)}` : r.expected_gd.toFixed(1)}</td>
                 {probCols.map((c) => {
                   const p = c.get(r);
                   const bg = c.neg ? (p >= 0.45 ? "bg-rose-500/25 font-semibold text-rose-800 dark:text-rose-200" : p >= 0.15 ? "bg-rose-500/10" : "") : heatBg(p);
-                  return <td key={c.key} className={`px-3 py-2.5 text-right text-xs ${bg}`}>{p >= 0.005 ? `${(p * 100).toFixed(0)}%` : "—"}</td>;
+                  return <td key={c.key} className={`px-3 py-2.5 text-right text-sm font-medium ${bg}`}>{p >= 0.005 ? `${(p * 100).toFixed(0)}%` : "—"}</td>;
                 })}
               </tr>
             ))}

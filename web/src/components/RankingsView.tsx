@@ -50,7 +50,7 @@ export function RankingsView({ data }: { data: RankingsData }) {
               <tr>
                 <th className="cursor-pointer px-4 py-2.5" onClick={() => onSort("rank")}>{t("rank")}</th>
                 <th className="px-4 py-2.5">{t("team")}</th>
-                <th className="px-4 py-2.5">{t("league")}</th>
+                {teamType === "Club" ? <th className="px-4 py-2.5">{t("league")}</th> : null}
                 <th className="cursor-pointer px-4 py-2.5 text-right" onClick={() => onSort("offence")}>{t("offence")}</th>
                 <th className="cursor-pointer px-4 py-2.5 text-right" onClick={() => onSort("defence")}>{t("defence")}</th>
                 <th className="cursor-pointer px-4 py-2.5 text-right" onClick={() => onSort("rating_linear")}>{t("rating")}</th>
@@ -66,7 +66,7 @@ export function RankingsView({ data }: { data: RankingsData }) {
                       <span>{pickName(r.name_en, r.name_zh)}</span>
                     </Link>
                   </td>
-                  <td className="px-4 py-2.5 text-xs text-slate-500">{r.league_en ? pickName(r.league_en, r.league_zh) : r.country}</td>
+                  {teamType === "Club" ? <td className="px-4 py-2.5 text-xs text-slate-500">{r.league_en ? pickName(r.league_en, r.league_zh) : "—"}</td> : null}
                   <td className="px-4 py-2.5 text-right text-emerald-600 dark:text-emerald-400">{expGoalRate(r.offence, current.avg_goal).toFixed(2)}</td>
                   <td className="px-4 py-2.5 text-right text-sky-600 dark:text-sky-400">{expGoalRate(r.defence, current.avg_goal).toFixed(2)}</td>
                   <td className="px-4 py-2.5 text-right font-semibold">{spiScore(r.rating_linear).toFixed(1)}</td>

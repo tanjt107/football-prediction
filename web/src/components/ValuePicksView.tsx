@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { EmptyState, Tabs, TeamLink, formatTime } from "@/components/Ui";
+import { EmptyState, LeagueLogo, Tabs, TeamLink, formatTime } from "@/components/Ui";
 import { useApp } from "@/lib/i18n";
 import type { ValuePickItem } from "@/lib/supabase";
 
@@ -15,7 +15,7 @@ export function ValuePicksView({ picks }: { picks: ValuePickItem[] }) {
       <Tabs
         value={market}
         onChange={setMarket}
-        options={[{ value: "ALL", label: t("all") }, { value: "HAD", label: "HAD" }, { value: "HDC", label: "HDC" }]}
+        options={[{ value: "ALL", label: t("all") }, { value: "HAD", label: t("had") }, { value: "HDC", label: t("hdc") }]}
       />
       {list.length === 0 ? <EmptyState /> : (
         <div className="card overflow-x-auto">
@@ -35,8 +35,11 @@ export function ValuePicksView({ picks }: { picks: ValuePickItem[] }) {
               {list.map((p) => (
                 <tr key={`${p.match_id}-${p.market}-${p.selection}`} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                   <td className="px-4 py-2.5">
-                    <div className="text-[11px] text-slate-400">
-                      {formatTime(p.kickoff_at)} · {pickName(p.league.name_en, p.league.name_zh)}
+                    <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                      <span>{formatTime(p.kickoff_at)}</span>
+                      <span>·</span>
+                      <LeagueLogo id={p.league.transfermarkt_id} name={p.league.name_en} size={14} />
+                      <span>{pickName(p.league.name_en, p.league.name_zh)}</span>
                     </div>
                     <div className="mt-0.5 flex items-center gap-2">
                       <TeamLink team={p.home} size={18} />
@@ -44,7 +47,7 @@ export function ValuePicksView({ picks }: { picks: ValuePickItem[] }) {
                       <TeamLink team={p.away} size={18} />
                     </div>
                   </td>
-                  <td className="px-3 py-2.5 text-xs font-medium">{p.market}{p.line ? ` (${p.line})` : ""}</td>
+                  <td className="px-3 py-2.5 text-xs font-medium">{p.market === "HAD" ? t("had") : t("hdc")}{p.line ? ` (${p.line})` : ""}</td>
                   <td className="px-3 py-2.5 font-semibold">{p.selection}</td>
                   <td className="px-3 py-2.5 text-right">{(p.model_prob * 100).toFixed(1)}%</td>
                   <td className="px-3 py-2.5 text-right">{p.hkjc_odds.toFixed(2)}</td>

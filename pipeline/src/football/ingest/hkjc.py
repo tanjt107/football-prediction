@@ -375,32 +375,23 @@ def ingest_hkjc(db: Database, proxy_url: str = "") -> int:
     return count
 
 
-def sync_hkjc_history(db: Database, proxy_url: str = "", days: int = 365, max_dates: int = 25) -> tuple[int, int]:
+def sync_hkjc_history(db: Database, proxy_url: str = "", days: int = 365) -> tuple[int, int]:
     sync_hkjc_team_names(db, proxy_url)
     end_dt = datetime.now(timezone.utc)
     start_dt = end_dt - timedelta(days=days)
 
-    peak_rows = db.fetch_all(
-        """
-        with ranked as (
-          select m.league_id, (m.kickoff_at at time zone 'Asia/Hong_Kong')::date as d, count(*) as n,
-                 row_number() over (partition by m.league_id order by count(*) desc, max(m.kickoff_at) desc) as rn
-          from public.matches m
-          join public.leagues l on l.id = m.league_id
-          join public.teams ht on ht.id = m.home_team_id
-          join public.teams at on at.id = m.away_team_id
-          where m.kickoff_at between %s and %s
-            and (l.hkjc_id is null or ht.hkjc_id is null or at.hkjc_id is null)
-          group by m.league_id, (m.kickoff_at at time zone 'Asia/Hong_Kong')::date
-        )
-        select d, sum(n) as unmapped from ranked where rn <= 2 group by d order by unmapped desc limit %s
-        """,
-        (start_dt, end_dt - timedelta(days=1), max_dates),
-    )
-    target_dates = [r["d"].strftime("%Y-%m-%d") for r in peak_rows]
-    if not target_dates:
-        logging.info("HKJC history sync: no unmapped peak dates found")
-        return 0, 0
+    # Sample Sat + Sun every 15 days across the past year (~24 weekend dates, covers both winter & summer HKJC leagues)
+    target_dates: list[str] = []
+    seen_d: set[str] = set()
+    cur = end_dt - timedelta(days=1)
+    while cur > start_dt:
+        sat = cur - timedelta(days=(cur.weekday() - 5) % 7)
+        for d in (sat, sat + timedelta(days=1)):
+            ds = d.strftime("%Y-%m-%d")
+            if d < end_dt and ds not in seen_d:
+                seen_d.add(ds)
+                target_dates.append(ds)
+        cur -= timedelta(days=15)
 
     mapped_teams = {int(r["id"]) for r in db.fetch_all("select id from public.teams where hkjc_id is not null")}
     mapped_leagues = {int(r["id"]) for r in db.fetch_all("select id from public.leagues where hkjc_id is not null")}
@@ -445,7 +436,7 @@ def sync_hkjc_history(db: Database, proxy_url: str = "", days: int = 365, max_da
             _apply_links(db, tm_updates, lg_updates)
             tm_total += len(tm_updates)
             lg_total += len(lg_updates)
-            logging.info("HKJC peak date %s: %d fetched, +%d teams, +%d leagues", d_str, fetched, len(tm_updates), len(lg_updates))
+            logging.info("HKJC weekend %s: %d fetched, +%d teams, +%d leagues", d_str, fetched, len(tm_updates), len(lg_updates))
 
-    logging.info("HKJC history sync (%d peak dates): %d matches -> +%d teams, +%d leagues", len(target_dates), matched, tm_total, lg_total)
+    logging.info("HKJC history sync (%d weekend dates): %d matches -> +%d teams, +%d leagues", len(target_dates), matched, tm_total, lg_total)
     return tm_total, lg_total

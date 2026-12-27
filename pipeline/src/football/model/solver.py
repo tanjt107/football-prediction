@@ -173,6 +173,8 @@ def fit_dixon_coles(
     teams: Iterable[TeamInput],
     as_of: datetime,
     params: ModelParams,
+    min_team_matches: int = 1,
+    min_league_bridges: int = 1,
 ) -> SolverResult:
     team_list = sorted({t.id: t for t in teams}.values(), key=lambda t: t.id)
     divisions = sorted({m.division for m in matches})
@@ -254,7 +256,24 @@ def fit_dixon_coles(
     off, defn = opt.x[off_offset:def_offset].copy(), opt.x[def_offset:].copy()
 
     connected = find_connected_teams(valid)
-    anchor = np.array([t.id in connected for t in team_list], dtype=bool)
+    match_cnt: dict[str, int] = {}
+    league_bridges: dict[str, int] = {}
+    primary_league = {t.id: t.primary_league for t in team_list}
+    for m in valid:
+        match_cnt[m.home_id] = match_cnt.get(m.home_id, 0) + 1
+        match_cnt[m.away_id] = match_cnt.get(m.away_id, 0) + 1
+        hl, al = primary_league.get(m.home_id), primary_league.get(m.away_id)
+        if hl and al and hl != al:
+            league_bridges[hl] = league_bridges.get(hl, 0) + 1
+            league_bridges[al] = league_bridges.get(al, 0) + 1
+    eligible = {
+        t.id for t in team_list
+        if t.id in connected
+        and match_cnt.get(t.id, 0) >= min_team_matches
+        and (min_league_bridges <= 1 or (t.primary_league is not None and league_bridges.get(t.primary_league, 0) >= min_league_bridges))
+    } or connected
+
+    anchor = np.array([t.id in eligible for t in team_list], dtype=bool)
     if not np.any(anchor):
         anchor = np.ones(n_teams, dtype=bool)
     off_mean, def_mean = float(off[anchor].mean()), float(defn[anchor].mean())
@@ -265,7 +284,7 @@ def fit_dixon_coles(
     h_log, a_log = log_rates(mu, ha, off, defn)
     rho = estimate_rho(np.exp(h_log), np.exp(a_log), hg_raw.astype(np.int32), ag_raw.astype(np.int32), w_arr)
 
-    rated = sorted((i for i, t in enumerate(team_list) if t.id in connected), key=lambda i: -(off[i] - defn[i]))
+    rated = sorted((i for i, t in enumerate(team_list) if t.id in eligible), key=lambda i: -(off[i] - defn[i]))
     ranks = {i: r for r, i in enumerate(rated, start=1)}
 
     return SolverResult(
@@ -278,7 +297,7 @@ def fit_dixon_coles(
                 rating=round(team_rating(float(off[i]), float(defn[i]), DEFAULT_BASE_GOALS, rho)[2], 2),
                 rating_linear=float(off[i] - defn[i]),
                 rank=ranks.get(i),
-                in_team_rating=t.id in connected,
+                in_team_rating=t.id in eligible,
             )
             for i, t in enumerate(team_list)
         ],
