@@ -10,13 +10,13 @@ from football.db import Database
 
 HKJC_URL = "https://info.cld.hkjc.com/graphql/base/"
 
-_QUERY = """
+_MATCHES_QUERY = """
 query matchList($fbOddsTypes: [FBOddsType]!, $fbOddsTypesM: [FBOddsType]!, $showAllMatch: Boolean) {
   matches(fbOddsTypes: $fbOddsTypesM, showAllMatch: $showAllMatch) {
     id kickOffTime
     homeTeam { id name_en name_ch }
     awayTeam { id name_en name_ch }
-    tournament { id name_en name_ch }
+    tournament { id code name_en name_ch }
     venue { code }
     foPools(fbOddsTypes: $fbOddsTypes) {
       oddsType
@@ -25,6 +25,17 @@ query matchList($fbOddsTypes: [FBOddsType]!, $fbOddsTypesM: [FBOddsType]!, $show
   }
 }
 """
+
+_TEAM_LIST_QUERY = "query teamList { teamList { id name_ch name_en } }"
+
+
+def _post_gql(proxy_url: str, payload: dict[str, Any]) -> dict[str, Any]:
+    res = httpx.post(proxy_url.strip() or HKJC_URL, headers={"content-type": "application/json"}, json=payload, timeout=15.0)
+    res.raise_for_status()
+    body = res.json()
+    if body.get("errors"):
+        logging.warning("HKJC GraphQL errors: %s", body["errors"])
+    return body.get("data") or {}
 
 
 def parse_hkjc_match(raw: dict[str, Any]) -> dict[str, Any]:
@@ -42,7 +53,7 @@ def parse_hkjc_match(raw: dict[str, Any]) -> dict[str, Any]:
     return {
         "hkjc_match_id": str(raw["id"]),
         "kickoff_at": datetime.fromisoformat(str(raw["kickOffTime"])),
-        "hkjc_tournament_id": str(trn.get("id") or ""),
+        "hkjc_tournament_id": str(trn.get("code") or trn.get("id") or ""),
         "tournament_name_en": trn.get("name_en"),
         "tournament_name_zh": trn.get("name_ch"),
         "hkjc_home_id": str(home.get("id") or ""),
@@ -62,22 +73,38 @@ def parse_hkjc_match(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def fetch_hkjc_matches(proxy_url: str = "") -> list[dict[str, Any]]:
-    res = httpx.post(
-        proxy_url.strip() or HKJC_URL,
-        headers={"content-type": "application/json"},
-        json={"query": _QUERY, "variables": {"fbOddsTypes": ["HAD", "HDC"], "fbOddsTypesM": ["HAD", "HDC"], "showAllMatch": True}},
-        timeout=15.0,
-    )
-    res.raise_for_status()
-    body = res.json()
-    if body.get("errors"):
-        logging.warning("HKJC GraphQL errors: %s", body["errors"])
-    raw = (body.get("data") or {}).get("matches") or []
+    data = _post_gql(proxy_url, {
+        "query": _MATCHES_QUERY,
+        "variables": {"fbOddsTypes": ["HAD", "HDC"], "fbOddsTypesM": ["HAD", "HDC"], "showAllMatch": True},
+    })
+    raw = data.get("matches") or []
     logging.info("HKJC fetched %d matches", len(raw))
     return [parse_hkjc_match(m) for m in raw]
 
 
+def sync_hkjc_team_names(db: Database, proxy_url: str = "") -> int:
+    teams = _post_gql(proxy_url, {"query": _TEAM_LIST_QUERY, "operationName": "teamList"}).get("teamList") or []
+    if not teams:
+        return 0
+    by_id = {str(t["id"]): str(t["name_ch"]).strip() for t in teams if t.get("id") and t.get("name_ch")}
+    by_en = {str(t["name_en"]).strip().lower(): (str(t["id"]), str(t["name_ch"]).strip()) for t in teams if t.get("id") and t.get("name_en") and t.get("name_ch")}
+
+    db_teams = db.fetch_all("select id, hkjc_id, name_en, name_zh from public.teams")
+    updates = []
+    for r in db_teams:
+        if r["hkjc_id"] and (zh := by_id.get(str(r["hkjc_id"]))):
+            if r["name_zh"] != zh:
+                updates.append((r["hkjc_id"], zh, int(r["id"])))
+        elif not r["hkjc_id"] and (hit := by_en.get(str(r["name_en"]).strip().lower())):
+            updates.append((hit[0], hit[1], int(r["id"])))
+    if updates:
+        db.executemany("update public.teams set hkjc_id = %s, name_zh = %s where id = %s", updates)
+    logging.info("HKJC teamList: %d fetched, %d teams enriched", len(teams), len(updates))
+    return len(updates)
+
+
 def ingest_hkjc(db: Database, proxy_url: str = "") -> int:
+    sync_hkjc_team_names(db, proxy_url)
     parsed = fetch_hkjc_matches(proxy_url)
     if not parsed:
         return 0
