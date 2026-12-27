@@ -78,10 +78,13 @@ create table public.hkjc_odds (
   home_team_id bigint references public.teams (id) on delete set null,
   away_team_id bigint references public.teams (id) on delete set null,
   kickoff_at timestamptz not null,
+  hkjc_tournament_id text,
   tournament_name_en text,
   tournament_name_zh text,
+  hkjc_home_id text,
   home_name_en text,
   home_name_zh text,
+  hkjc_away_id text,
   away_name_en text,
   away_name_zh text,
   is_neutral boolean not null default false,
@@ -158,7 +161,7 @@ create table public.value_picks (
 create table public.simulations (
   league_id bigint primary key references public.leagues (id) on delete cascade,
   rows jsonb not null,
-  round_columns text[] not null default '{}',
+  round_columns jsonb not null default '[]'::jsonb,
   position_count integer not null default 0,
   updated_at timestamptz not null default now()
 );

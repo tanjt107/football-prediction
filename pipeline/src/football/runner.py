@@ -1,0 +1,238 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import logging
+import re
+from typing import Literal
+
+import numpy as np
+
+from football.config import DEFAULT_PARAMS, ModelParams
+from football.db import Database
+from football.model.calibration import evaluate_predictions
+from football.model.probs import expected_goals, kelly_fraction, match_probs
+from football.model.simulator import SimMatch, SimTeam, simulate_league
+from football.model.solver import MatchInput, TeamInput, fit_dixon_coles
+from football.model.tune import tune_hyperparameters
+
+_YEAR_RE = re.compile(r"(20\d{2})")
+
+
+def _season_year(raw: str | None) -> int | None:
+    years = _YEAR_RE.findall(raw or "")
+    return int(years[-1]) if years else None
+
+
+def _active_params(db: Database, team_type: Literal["Club", "International"]) -> tuple[int | None, ModelParams]:
+    row = db.fetch_one("select id, params from public.model_config where team_type = %s and is_active limit 1", (team_type,))
+    return (int(row["id"]), ModelParams.model_validate(row["params"])) if row else (None, DEFAULT_PARAMS[team_type])
+
+
+def _load_inputs(db: Database, team_type: Literal["Club", "International"]) -> tuple[list[MatchInput], list[TeamInput]]:
+    teams = [
+        TeamInput(str(r["solver_id"]), r["primary_league"])
+        for r in db.fetch_all(
+            """
+            select distinct on (t.solver_id) t.solver_id, l.footystats_name as primary_league
+            from public.teams t left join public.leagues l on t.league_id = l.id
+            where t.type = %s order by t.solver_id, (t.league_id is not null) desc, t.id asc
+            """,
+            (team_type,),
+        )
+    ]
+    rows = db.fetch_all(
+        """
+        select m.id, l.division, l.is_league, l.footystats_name,
+               ht.solver_id as home_id, at.solver_id as away_id, ht.country as hc, at.country as ac,
+               m.kickoff_at, m.home_goals, m.away_goals, m.home_goal_timings, m.away_goal_timings,
+               m.home_xg, m.away_xg, m.is_neutral, m.season_year
+        from public.matches m
+        join public.leagues l on m.league_id = l.id
+        join public.teams ht on m.home_team_id = ht.id
+        join public.teams at on m.away_team_id = at.id
+        where m.status = 'complete' and m.home_goals is not null and m.away_goals is not null
+          and l.type = %s and ht.type = %s and at.type = %s and ht.solver_id <> at.solver_id
+        """,
+        (team_type, team_type, team_type),
+    )
+    matches = []
+    for r in rows:
+        lname = str(r["footystats_name"] or "").lower()
+        tier = "friendly" if "friendl" in lname else ("league" if r["is_league"] or "international" in lname or "champions" in lname else "cup")
+        matches.append(
+            MatchInput(
+                int(r["id"]), str(r["division"]), str(r["home_id"]), str(r["away_id"]),
+                r["kickoff_at"], int(r["home_goals"]), int(r["away_goals"]),
+                r["home_goal_timings"], r["away_goal_timings"], r["home_xg"], r["away_xg"],
+                bool(r["is_neutral"]), (not r["is_league"]) and (r["hc"] != r["ac"]), tier, _season_year(r["season_year"]),
+            )
+        )
+    return matches, teams
+
+
+def _collect_picks(match_id: int, market: str, line: str | None, pairs: list[tuple[str, float, float | None]]) -> list[tuple]:
+    out = []
+    for sel, prob, odd in pairs:
+        if odd:
+            edge, stake = kelly_fraction(prob, float(odd))
+            if edge > 0.03 and stake > 0:
+                out.append((match_id, market, sel, line, round(prob, 4), float(odd), round(edge, 4), round(stake, 4)))
+    return out
+
+
+def run_solve(db: Database, team_type: Literal["Club", "International"]) -> None:
+    now = datetime.now(timezone.utc)
+    config_id, params = _active_params(db, team_type)
+    matches, teams = _load_inputs(db, team_type)
+    if not matches:
+        return
+
+    res = fit_dixon_coles(matches, teams, as_of=now, params=params)
+    run_id = int(
+        db.fetch_one(
+            "insert into public.solver_runs (team_type, config_id, as_of, rho, converged) values (%s,%s,%s,%s,%s) returning id",
+            (team_type, config_id, now, res.rho, res.converged),
+        )["id"]
+    )
+    db.executemany(
+        "insert into public.league_ratings (run_id, division, avg_goal, home_adv) values (%s,%s,%s,%s)",
+        [(run_id, lg.division, lg.avg_goal, lg.home_adv) for lg in res.leagues],
+    )
+    db.executemany(
+        "insert into public.team_ratings (run_id, solver_id, team_type, offence, defence, rating, rating_linear, rank) values (%s,%s,%s,%s,%s,%s,%s,%s)",
+        [(run_id, t.id, team_type, t.offence, t.defence, t.rating, t.rating_linear, t.rank) for t in res.teams],
+    )
+    db.executemany(
+        "update public.teams set in_team_rating = %s where solver_id = %s and type = %s",
+        [(t.in_team_rating, t.id, team_type) for t in res.teams],
+    )
+
+    lg_map, tm_map = {lg.division: lg for lg in res.leagues}, {t.id: t for t in res.teams}
+    upcoming = db.fetch_all(
+        """
+        select m.id, l.division, ht.solver_id as hid, at.solver_id as aid, m.is_neutral,
+               o.had_h, o.had_d, o.had_a, o.hdc_line, o.hdc_h, o.hdc_a
+        from public.matches m
+        join public.leagues l on m.league_id = l.id
+        join public.teams ht on m.home_team_id = ht.id
+        join public.teams at on m.away_team_id = at.id
+        left join public.hkjc_odds o on o.match_id = m.id
+        where m.status = 'incomplete' and l.type = %s and m.kickoff_at <= now() + interval '14 days'
+        """,
+        (team_type,),
+    )
+
+    preds, picks = [], []
+    for u in upcoming:
+        lg, ht, at = lg_map.get(u["division"]), tm_map.get(u["hid"]), tm_map.get(u["aid"])
+        if not (lg and ht and at):
+            continue
+        mid = int(u["id"])
+        he, ae = expected_goals(lg.avg_goal, lg.home_adv, ht.offence, ht.defence, at.offence, at.defence, bool(u["is_neutral"]))
+        ph, pd, pa = match_probs(he, ae, "0", res.rho)
+        preds.extend((mid, pm, run_id, round(he, 3), round(ae, 3), round(ph, 4), round(pd, 4), round(pa, 4)) for pm in (False, True))
+        picks.extend(_collect_picks(mid, "HAD", None, [("H", ph, u["had_h"]), ("D", pd, u["had_d"]), ("A", pa, u["had_a"])]))
+        if u["hdc_line"]:
+            ah_h, _, ah_a = match_probs(he, ae, str(u["hdc_line"]), res.rho)
+            picks.extend(_collect_picks(mid, "HDC", str(u["hdc_line"]), [("H", ah_h, u["hdc_h"]), ("A", ah_a, u["hdc_a"])]))
+
+    db.executemany(
+        """
+        insert into public.match_predictions (match_id, is_prematch, run_id, home_exp, away_exp, prob_home, prob_draw, prob_away, updated_at)
+        values (%s,%s,%s,%s,%s,%s,%s,%s,now())
+        on conflict (match_id, is_prematch) do update set
+          run_id=excluded.run_id, home_exp=excluded.home_exp, away_exp=excluded.away_exp,
+          prob_home=excluded.prob_home, prob_draw=excluded.prob_draw, prob_away=excluded.prob_away, updated_at=now()
+        """,
+        preds,
+    )
+    db.execute("delete from public.value_picks where match_id in (select m.id from public.matches m join public.leagues l on l.id = m.league_id where l.type = %s)", (team_type,))
+    db.executemany(
+        """
+        insert into public.value_picks (match_id, market, selection, line, model_prob, hkjc_odds, edge, kelly_fraction, updated_at)
+        values (%s,%s,%s,%s,%s,%s,%s,%s,now())
+        on conflict (match_id, market, selection) do update set
+          line=excluded.line, model_prob=excluded.model_prob, hkjc_odds=excluded.hkjc_odds,
+          edge=excluded.edge, kelly_fraction=excluded.kelly_fraction, updated_at=now()
+        """,
+        picks,
+    )
+    logging.info("Solved %s: run=%d teams=%d rho=%.4f preds=%d picks=%d", team_type, run_id, len(res.teams), res.rho, len(preds) // 2, len(picks))
+
+
+def run_simulate(db: Database, n_sims: int = 10_000) -> None:
+    for lg in db.fetch_all(
+        "select id, footystats_name, type, division, latest_season_id, sim_config from public.leagues where is_simulate and season_status != 'Completed' and latest_season_id is not null"
+    ):
+        run = db.fetch_one("select id, rho from public.solver_runs where team_type = %s order by as_of desc limit 1", (lg["type"],))
+        lr = run and db.fetch_one("select avg_goal, home_adv from public.league_ratings where run_id = %s and division = %s", (run["id"], lg["division"]))
+        if not lr:
+            continue
+
+        t_rows = db.fetch_all(
+            """
+            select distinct t.id, tr.offence, tr.defence from public.matches m
+            join public.teams t on t.id in (m.home_team_id, m.away_team_id)
+            join public.team_ratings tr on tr.solver_id = t.solver_id and tr.team_type = t.type and tr.run_id = %s
+            where m.season_id = %s
+            """,
+            (run["id"], lg["latest_season_id"]),
+        )
+        m_rows = db.fetch_all("select home_team_id, away_team_id, home_goals, away_goals, is_neutral from public.matches where season_id = %s", (lg["latest_season_id"],))
+        if not t_rows or not m_rows:
+            continue
+
+        sim_teams = [SimTeam(int(r["id"]), float(r["offence"]), float(r["defence"])) for r in t_rows]
+        sim_matches = [SimMatch(int(m["home_team_id"]), int(m["away_team_id"]), m["home_goals"], m["away_goals"], bool(m["is_neutral"])) for m in m_rows]
+        outs = simulate_league(sim_teams, sim_matches, float(lr["avg_goal"]), float(lr["home_adv"]), float(run["rho"]), n_sims=n_sims, split_size=(lg.get("sim_config") or {}).get("split_size"))
+        db.execute(
+            """
+            insert into public.simulations (league_id, rows, round_columns, position_count, updated_at)
+            values (%s,%s,%s,%s,now())
+            on conflict (league_id) do update set rows=excluded.rows, round_columns=excluded.round_columns, position_count=excluded.position_count, updated_at=now()
+            """,
+            (int(lg["id"]), [o.__dict__ for o in outs], [], len(sim_teams)),
+        )
+        logging.info("Simulated %s (%d teams)", lg["footystats_name"], len(sim_teams))
+
+
+def run_calibrate(db: Database) -> None:
+    for period, days in (("90d", 90), ("365d", 365), ("all", 3650)):
+        rows = db.fetch_all(
+            """
+            select p.prob_home, p.prob_draw, p.prob_away, m.home_goals, m.away_goals
+            from public.match_predictions p join public.matches m on m.id = p.match_id
+            where p.is_prematch and m.status = 'complete' and m.home_goals is not null and m.away_goals is not null
+              and m.kickoff_at >= now() - make_interval(days => %s)
+            """,
+            (days,),
+        )
+        if not rows:
+            continue
+        probs = np.array([[r["prob_home"], r["prob_draw"], r["prob_away"]] for r in rows], dtype=np.float64)
+        outcomes = np.array([0 if r["home_goals"] > r["away_goals"] else 2 if r["home_goals"] < r["away_goals"] else 1 for r in rows], dtype=np.int32)
+        s = evaluate_predictions(probs, outcomes)
+        db.execute(
+            """
+            insert into public.calibration_metrics (period, scope, matches_count, log_loss, rps, brier_score, accuracy, bins, updated_at)
+            values (%s,'all',%s,%s,%s,%s,%s,%s,now())
+            on conflict (period, scope) do update set
+              matches_count=excluded.matches_count, log_loss=excluded.log_loss, rps=excluded.rps,
+              brier_score=excluded.brier_score, accuracy=excluded.accuracy, bins=excluded.bins, updated_at=now()
+            """,
+            (period, s.matches_count, s.log_loss, s.rps, s.brier_score, s.accuracy, [b.__dict__ for b in s.bins]),
+        )
+
+
+def run_tune(db: Database, team_type: Literal["Club", "International"]) -> None:
+    now = datetime.now(timezone.utc)
+    _, current = _active_params(db, team_type)
+    matches, teams = _load_inputs(db, team_type)
+    outcome = tune_hyperparameters(matches, teams, current, [now - timedelta(days=30 * k) for k in range(12, 0, -1)])
+    logging.info("Tune %s: current=%.5f best=%.5f promote=%s", team_type, outcome.current_metrics.log_loss, outcome.best_metrics.log_loss, outcome.should_promote)
+    if outcome.should_promote:
+        db.execute("update public.model_config set is_active = false where team_type = %s and is_active", (team_type,))
+        db.execute(
+            "insert into public.model_config (team_type, params, val_log_loss, val_rps, val_brier, is_active) values (%s,%s,%s,%s,%s,true)",
+            (team_type, outcome.best_params.model_dump(), outcome.best_metrics.log_loss, outcome.best_metrics.rps, outcome.best_metrics.brier_score),
+        )
