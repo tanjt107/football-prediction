@@ -36,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
             except Exception as exc:
                 logging.warning("HKJC ingest skipped: %s", exc)
         if args.command in ("enrich", "run-all"):
-            enrich_from_wikidata(db)
+            enrich_from_wikidata(db, limit=150 if args.command == "enrich" else 50)
         if args.command in ("solve", "run-all"):
             for t in types:
                 run_solve(db, t)

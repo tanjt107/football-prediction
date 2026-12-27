@@ -117,6 +117,7 @@ def enrich_from_wikidata(db: Database, limit: int = 50) -> tuple[int, int]:
             where (t.transfermarkt_id is null or t.name_zh is null)
               and (t.ai_verified_at is null or exists (select 1 from public.hkjc_odds o where t.id in (o.home_team_id, o.away_team_id)))
             order by exists (select 1 from public.hkjc_odds o where t.id in (o.home_team_id, o.away_team_id)) desc,
+                     t.in_team_rating desc,
                      (t.country in ('Hong Kong', 'China', 'Macau')) desc,
                      (t.type = 'International') desc,
                      exists (select 1 from public.matches m where m.status = 'incomplete' and t.id in (m.home_team_id, m.away_team_id)) desc,

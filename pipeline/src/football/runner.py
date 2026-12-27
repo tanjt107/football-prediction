@@ -102,9 +102,29 @@ def run_solve(db: Database, team_type: Literal["Club", "International"]) -> None
         "insert into public.league_ratings (run_id, division, avg_goal, home_adv) values (%s,%s,%s,%s)",
         [(run_id, lg.division, lg.avg_goal, lg.home_adv) for lg in res.leagues],
     )
+    active_ids: set[str] | None = None
+    if team_type == "Club":
+        active_ids = {
+            str(r["solver_id"])
+            for r in db.fetch_all(
+                """
+                select distinct t.solver_id from public.teams t
+                join public.leagues l on l.id = t.league_id
+                where t.type = 'Club' and l.is_league and l.latest_season_id is not null
+                  and (l.hkjc_id is not null or l.country in ('Hong Kong', 'China'))
+                  and exists (select 1 from public.matches m where m.season_id = l.latest_season_id and t.id in (m.home_team_id, m.away_team_id))
+                """
+            )
+        }
+    rated = sorted(
+        (t for t in res.teams if t.in_team_rating and (active_ids is None or t.id in active_ids)),
+        key=lambda t: -t.rating_linear,
+    )
+    rank_map = {t.id: i for i, t in enumerate(rated, start=1)}
+
     db.executemany(
         "insert into public.team_ratings (run_id, solver_id, team_type, offence, defence, rating, rating_linear, rank) values (%s,%s,%s,%s,%s,%s,%s,%s)",
-        [(run_id, t.id, team_type, t.offence, t.defence, t.rating, t.rating_linear, t.rank) for t in res.teams],
+        [(run_id, t.id, team_type, t.offence, t.defence, t.rating, t.rating_linear, rank_map.get(t.id)) for t in res.teams],
     )
     db.executemany(
         "update public.leagues set display_order = %s where footystats_name = %s",
@@ -118,22 +138,11 @@ def run_solve(db: Database, team_type: Literal["Club", "International"]) -> None
         end
         """
     )
+    db.execute("update public.teams set in_team_rating = false where type = %s", (team_type,))
     db.executemany(
-        "update public.teams set in_team_rating = %s where solver_id = %s and type = %s",
-        [(t.in_team_rating, t.id, team_type) for t in res.teams],
+        "update public.teams set in_team_rating = true where solver_id = %s and type = %s",
+        [(tid, team_type) for tid in rank_map],
     )
-    if team_type == "Club":
-        db.execute(
-            """
-            update public.teams t set in_team_rating = false
-            where t.type = 'Club' and t.in_team_rating
-              and not exists (
-                select 1 from public.leagues l
-                join public.matches m on m.season_id = l.latest_season_id and t.id in (m.home_team_id, m.away_team_id)
-                where l.id = t.league_id and l.is_league and (l.hkjc_id is not null or l.country in ('Hong Kong', 'China'))
-              )
-            """
-        )
 
     lg_map, tm_map = {lg.division: lg for lg in res.leagues}, {t.id: t for t in res.teams}
     upcoming = db.fetch_all(
@@ -298,12 +307,11 @@ def run_tune(db: Database, team_type: Literal["Club", "International"]) -> None:
         )
 
 
-def run_backfill_calibration(db: Database, months: int = 18) -> None:
+def run_backfill_calibration(db: Database, months: int = 36) -> None:
     now = datetime.now(timezone.utc)
     cutoffs = [now - timedelta(days=30 * k) for k in range(months, 0, -1)]
     samples: list[tuple[datetime, list[float], int]] = []
-    recent_preds: list[tuple] = []
-    recent_since = now - timedelta(days=30)
+    preds: list[tuple] = []
     for team_type in ("Club", "International"):
         _, params = _active_params(db, team_type)
         matches, teams = _load_inputs(db, team_type)
@@ -320,15 +328,14 @@ def run_backfill_calibration(db: Database, months: int = 18) -> None:
                 he, ae = expected_goals(lg.avg_goal, lg.home_adv, ht.offence, ht.defence, at.offence, at.defence, m.is_neutral)
                 ph, pd, pa = match_probs(he, ae, "0", fit.rho)
                 samples.append((m.kickoff_at, [ph, pd, pa], 0 if m.home_goals > m.away_goals else 2 if m.home_goals < m.away_goals else 1))
-                if m.kickoff_at >= recent_since:
-                    recent_preds.append((m.match_id, True, None, round(he, 3), round(ae, 3), round(ph, 4), round(pd, 4), round(pa, 4)))
+                preds.append((m.match_id, True, None, round(he, 3), round(ae, 3), round(ph, 4), round(pd, 4), round(pa, 4)))
     _save_calibration(db, samples, now)
-    if recent_preds:
+    for i in range(0, len(preds), 2000):
         db.executemany(
             """
             insert into public.match_predictions (match_id, is_prematch, run_id, home_exp, away_exp, prob_home, prob_draw, prob_away, updated_at)
             values (%s,%s,%s,%s,%s,%s,%s,%s,now()) on conflict (match_id, is_prematch) do nothing
             """,
-            recent_preds,
+            preds[i : i + 2000],
         )
-    logging.info("Backfilled walk-forward calibration from %d matches (%d recent results preds)", len(samples), len(recent_preds))
+    logging.info("Backfilled %dm walk-forward calibration: %d matches saved", months, len(preds))
