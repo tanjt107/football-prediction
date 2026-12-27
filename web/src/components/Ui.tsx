@@ -55,7 +55,7 @@ export function LeagueLogo({ id, name, size = 18 }: { id: string | null; name: s
   if (!id || failed) return null;
   return (
     <img
-      src={`https://tmssl.akamaized.net/images/logo/medium/${id.toLowerCase()}.png`}
+      src={`https://img.a.transfermarkt.technology/logo/medium/${id.toLowerCase()}.png`}
       alt={name}
       width={size}
       height={size}
@@ -81,7 +81,7 @@ export function Crest({ id, name, size = 22 }: { id: number | null; name: string
   }
   return (
     <img
-      src={`https://tmssl.akamaized.net/images/wappen/medium/${id}.png`}
+      src={`https://img.a.transfermarkt.technology/wappen/medium/${id}.png`}
       alt={name}
       width={size}
       height={size}
