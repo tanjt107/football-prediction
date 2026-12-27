@@ -1,14 +1,19 @@
 .DS_Store
 .pytest_cache
 .vscode
-*.zip
-*terraform*
-credentials
 .venv
-tmp
 __pycache__
-node_modules
-dist
-*.tsbuildinfo
+*.pyc
+*.egg-info
 .env
 .env.local
+node_modules
+.next
+dist
+*.tsbuildinfo
+.supabase
+# Keep legacy local GCP state/creds untouched if switching branches
+credentials
+*terraform*
+*.zip
+tmp
