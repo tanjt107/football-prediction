@@ -321,7 +321,7 @@ def run_backfill_calibration(db: Database, months: int = 18) -> None:
                 ph, pd, pa = match_probs(he, ae, "0", fit.rho)
                 samples.append((m.kickoff_at, [ph, pd, pa], 0 if m.home_goals > m.away_goals else 2 if m.home_goals < m.away_goals else 1))
                 if m.kickoff_at >= recent_since:
-                    recent_preds.append((m.id, True, None, round(he, 3), round(ae, 3), round(ph, 4), round(pd, 4), round(pa, 4)))
+                    recent_preds.append((m.match_id, True, None, round(he, 3), round(ae, 3), round(ph, 4), round(pd, 4), round(pa, 4)))
     _save_calibration(db, samples, now)
     if recent_preds:
         db.executemany(
