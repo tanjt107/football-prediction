@@ -247,19 +247,15 @@ def sync_hkjc_team_names(db: Database, proxy_url: str = "") -> int:
     if not teams:
         return 0
     by_id = {str(t["id"]): str(t["name_ch"]).strip() for t in teams if t.get("id") and t.get("name_ch")}
-    by_en = {str(t["name_en"]).strip().lower(): (str(t["id"]), str(t["name_ch"]).strip()) for t in teams if t.get("id") and t.get("name_en") and t.get("name_ch")}
-
-    db_teams = db.fetch_all("select id, hkjc_id, name_en, name_zh from public.teams")
-    updates = []
-    for r in db_teams:
-        if r["hkjc_id"] and (zh := by_id.get(str(r["hkjc_id"]))):
-            if r["name_zh"] != zh:
-                updates.append((r["hkjc_id"], zh, int(r["id"])))
-        elif not r["hkjc_id"] and (hit := by_en.get(str(r["name_en"]).strip().lower())):
-            updates.append((hit[0], hit[1], int(r["id"])))
+    db_teams = db.fetch_all("select id, hkjc_id, name_zh from public.teams where hkjc_id is not null")
+    updates = [
+        (zh, int(r["id"]))
+        for r in db_teams
+        if (zh := by_id.get(str(r["hkjc_id"]))) and r["name_zh"] != zh
+    ]
     if updates:
-        db.executemany("update public.teams set hkjc_id = %s, name_zh = %s where id = %s", updates)
-    logging.info("HKJC teamList: %d fetched, %d teams enriched", len(teams), len(updates))
+        db.executemany("update public.teams set name_zh = %s where id = %s", updates)
+    logging.info("HKJC teamList: %d fetched, %d confirmed teams updated", len(teams), len(updates))
     return len(updates)
 
 
