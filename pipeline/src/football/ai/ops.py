@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Literal
 
 import httpx
@@ -61,20 +62,31 @@ def validate_sim_config_dry_run(spec: SimConfigSpec) -> bool:
         return False
 
 
-def _wikidata_tm_id(client: httpx.Client, name: str, is_league: bool = False) -> str | None:
+def _wikidata_tm_id(client: httpx.Client, name: str, is_league: bool, state: dict[str, bool]) -> str | None:
+    if state["throttled"]:
+        return None
     prop = "P7441" if is_league else "P7223"
     try:
-        hits = client.get(
+        time.sleep(0.35)
+        r1 = client.get(
             "https://www.wikidata.org/w/api.php",
             params={"action": "wbsearchentities", "search": name, "language": "en", "format": "json", "limit": 3},
-        ).json().get("search") or []
-        qids = [h["id"] for h in hits]
+        )
+        if r1.status_code == 429:
+            state["throttled"] = True
+            return None
+        qids = [h["id"] for h in (r1.json().get("search") or [])]
         if not qids:
             return None
-        entities = client.get(
+        time.sleep(0.35)
+        r2 = client.get(
             "https://www.wikidata.org/w/api.php",
             params={"action": "wbgetentities", "ids": "|".join(qids), "props": "claims", "format": "json"},
-        ).json().get("entities", {})
+        )
+        if r2.status_code == 429:
+            state["throttled"] = True
+            return None
+        entities = r2.json().get("entities", {})
         for qid in qids:
             claims = (entities.get(qid) or {}).get("claims", {}).get(prop) or []
             if claims and (val := claims[0].get("mainsnak", {}).get("datavalue", {}).get("value")):
@@ -85,14 +97,16 @@ def _wikidata_tm_id(client: httpx.Client, name: str, is_league: bool = False) ->
 
 
 def resolve_unmatched_entities(db: Database, llm: LLMClient, batch_size: int = 20) -> None:
-    with httpx.Client(headers={"User-Agent": "FootballAnalysisBot/3.0"}, timeout=8.0) as wd:
+    state = {"throttled": False}
+    headers = {"User-Agent": "FootballAnalysisBot/3.0 (https://github.com/football-prediction; contact@football-analysis)"}
+    with httpx.Client(headers=headers, timeout=8.0) as wd:
         leagues = db.fetch_all(
             "select id, footystats_name, country, type, format, is_league from public.leagues where ai_verified_at is null limit %s",
             (batch_size,),
         )
         if leagues:
             hkjc = db.fetch_all("select distinct hkjc_tournament_id as hkjc_id, tournament_name_en, tournament_name_zh from public.hkjc_odds where hkjc_tournament_id is not null")
-            payload = {"leagues": [{**lg, "wikidata_tm_id": _wikidata_tm_id(wd, lg["footystats_name"], True)} for lg in leagues], "hkjc_tournaments": hkjc}
+            payload = {"leagues": [{**lg, "wikidata_tm_id": _wikidata_tm_id(wd, lg["footystats_name"], True, state)} for lg in leagues], "hkjc_tournaments": hkjc}
             try:
                 res = llm.complete_json(
                     "Map competitions to HK Traditional Chinese names, Transfermarkt slug IDs, display_order (1=HKPL, 10-20=top leagues, 50=other), and is_simulate (true for major leagues/cups).",
@@ -116,7 +130,7 @@ def resolve_unmatched_entities(db: Database, llm: LLMClient, batch_size: int = 2
                 limit 80
                 """
             )
-            payload = {"teams": [{**t, "wikidata_tm_id": _wikidata_tm_id(wd, t["name_en"], False)} for t in teams], "hkjc_teams": hkjc}
+            payload = {"teams": [{**t, "wikidata_tm_id": _wikidata_tm_id(wd, t["name_en"], False, state)} for t in teams], "hkjc_teams": hkjc}
             try:
                 res = llm.complete_json(
                     "Map teams to HK Traditional Chinese names (matching HKJC when available), HKJC IDs, and numeric Transfermarkt IDs. Use null if uncertain.",

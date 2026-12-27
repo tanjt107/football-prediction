@@ -11,8 +11,8 @@ from football.db import Database
 HKJC_URL = "https://info.cld.hkjc.com/graphql/base/"
 
 _QUERY = """
-query matchList($fbOddsTypes: [FBOddsType]!, $fbOddsTypesM: [FBOddsType]!) {
-  matches(fbOddsTypes: $fbOddsTypesM, showAllMatch: true) {
+query matchList($fbOddsTypes: [FBOddsType]!, $fbOddsTypesM: [FBOddsType]!, $showAllMatch: Boolean) {
+  matches(fbOddsTypes: $fbOddsTypesM, showAllMatch: $showAllMatch) {
     id kickOffTime
     homeTeam { id name_en name_ch }
     awayTeam { id name_en name_ch }
@@ -64,11 +64,17 @@ def parse_hkjc_match(raw: dict[str, Any]) -> dict[str, Any]:
 def fetch_hkjc_matches(proxy_url: str = "") -> list[dict[str, Any]]:
     res = httpx.post(
         proxy_url.strip() or HKJC_URL,
-        json={"query": _QUERY, "variables": {"fbOddsTypes": ["HAD", "HDC"], "fbOddsTypesM": ["HAD", "HDC"]}},
+        headers={"content-type": "application/json"},
+        json={"query": _QUERY, "variables": {"fbOddsTypes": ["HAD", "HDC"], "fbOddsTypesM": ["HAD", "HDC"], "showAllMatch": True}},
         timeout=15.0,
     )
     res.raise_for_status()
-    return [parse_hkjc_match(m) for m in (res.json().get("data") or {}).get("matches") or []]
+    body = res.json()
+    if body.get("errors"):
+        logging.warning("HKJC GraphQL errors: %s", body["errors"])
+    raw = (body.get("data") or {}).get("matches") or []
+    logging.info("HKJC fetched %d matches", len(raw))
+    return [parse_hkjc_match(m) for m in raw]
 
 
 def ingest_hkjc(db: Database, proxy_url: str = "") -> int:

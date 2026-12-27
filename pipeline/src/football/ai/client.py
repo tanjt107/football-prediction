@@ -34,6 +34,7 @@ class LLMClient:
             },
             timeout=45.0,
         )
-        res.raise_for_status()
+        if not res.is_success:
+            raise RuntimeError(f"AI Gateway {res.status_code}: {res.text[:300]}")
         content = res.json()["choices"][0]["message"]["content"]
         return schema.model_validate_json(content)
