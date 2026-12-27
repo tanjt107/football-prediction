@@ -7,7 +7,7 @@ from typing import Literal
 
 import numpy as np
 
-from football.config import DEFAULT_PARAMS, ModelParams
+from football.config import DEFAULT_PARAMS, LEAGUE_SIM_DEFAULTS, ModelParams
 from football.db import Database
 from football.model.calibration import evaluate_predictions
 from football.model.probs import expected_goals, kelly_fraction, match_probs
@@ -186,8 +186,11 @@ def run_simulate(db: Database, n_sims: int = 10_000) -> None:
         ratings_by_id = {int(r["id"]): float(r["rating_linear"]) for r in t_rows}
         sim_teams = [SimTeam(int(r["id"]), float(r["offence"]), float(r["defence"])) for r in t_rows]
         if lg["is_league"]:
+            cfg = LEAGUE_SIM_DEFAULTS.get(str(lg["footystats_name"]), lg.get("sim_config") or {"top_spots": 4, "relegation_spots": 3})
+            if cfg != lg.get("sim_config"):
+                db.execute("update public.leagues set sim_config = %s where id = %s", (cfg, int(lg["id"])))
             sim_matches = [SimMatch(int(m["home_team_id"]), int(m["away_team_id"]), m["home_goals"], m["away_goals"], bool(m["is_neutral"])) for m in m_rows]
-            outs = simulate_league(sim_teams, sim_matches, float(lr["avg_goal"]), float(lr["home_adv"]), float(run["rho"]), n_sims=n_sims, split_size=(lg.get("sim_config") or {}).get("split_size"))
+            outs = simulate_league(sim_teams, sim_matches, float(lr["avg_goal"]), float(lr["home_adv"]), float(run["rho"]), n_sims=n_sims, split_size=cfg.get("split_size"))
             round_cols, pos_count = [], len(sim_teams)
         else:
             stage = next((st for st in (lg.get("stage_tables") or []) if st.get("teams") or st.get("groups")), None)

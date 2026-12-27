@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from football.ai.ops import SimConfigSpec, validate_sim_config_dry_run
 from football.ingest.footystats import normalize_match, select_seasons_to_sync
 from football.ingest.hkjc import match_hkjc_by_schedule, parse_hkjc_match
 
@@ -61,12 +60,6 @@ def test_normalize_footystats_match():
     )
     assert row[0] == 99 and row[4] == 125877 and row[9] is True and row[10] == 2 and row[11] == 1
     assert row[12] == ["12", "85"] and row[14] == 1.85
-
-
-def test_sim_config_dry_run_guardrail():
-    assert validate_sim_config_dry_run(SimConfigSpec(kind="league", top_spots=4, relegation_spots=3))
-    assert validate_sim_config_dry_run(SimConfigSpec(kind="split", split_size=2))
-    assert validate_sim_config_dry_run(SimConfigSpec(kind="knockout", round_names=["semi_finals", "final"], two_legs_rounds=["semi_finals"]))
 
 
 def test_select_seasons_to_sync():

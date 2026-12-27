@@ -10,7 +10,7 @@ on:
         description: Pipeline command
         type: choice
         default: run-all
-        options: [run-all, ingest, match, solve, simulate, calibrate, sync-hkjc-history, backfill-calibration]
+        options: [run-all, ingest, enrich, solve, simulate, calibrate, sync-hkjc-history, backfill-calibration]
       team_type:
         description: Team type
         type: choice
@@ -35,9 +35,7 @@ jobs:
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       FOOTYSTATS_API_KEY: ${{ secrets.FOOTYSTATS_API_KEY }}
-      AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
       HKJC_PROXY_URL: ${{ vars.HKJC_PROXY_URL }}
-      LLM_MODEL: ${{ vars.LLM_MODEL || 'google/gemini-2.5-flash' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

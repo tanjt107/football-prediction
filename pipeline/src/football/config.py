@@ -31,6 +31,20 @@ DEFAULT_PARAMS: dict[Literal["Club", "International"], ModelParams] = {
     ),
 }
 
+LEAGUE_SIM_DEFAULTS: dict[str, dict[str, int]] = {
+    "Hong Kong Hong Kong Premier League": {"top_spots": 1, "relegation_spots": 0},
+    "England Premier League": {"top_spots": 4, "relegation_spots": 3},
+    "England Championship": {"top_spots": 2, "relegation_spots": 3},
+    "Spain La Liga": {"top_spots": 4, "relegation_spots": 3},
+    "Italy Serie A": {"top_spots": 4, "relegation_spots": 3},
+    "Germany Bundesliga": {"top_spots": 4, "relegation_spots": 3},
+    "France Ligue 1": {"top_spots": 4, "relegation_spots": 3},
+    "Japan J1 League": {"top_spots": 3, "relegation_spots": 3},
+    "China Chinese Super League": {"top_spots": 3, "relegation_spots": 2},
+    "China China League One": {"top_spots": 2, "relegation_spots": 2},
+    "Scotland Premiership": {"top_spots": 2, "relegation_spots": 2, "split_size": 6},
+}
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
@@ -38,9 +52,6 @@ class Settings(BaseSettings):
     database_url: str = ""
     footystats_api_key: str = ""
     hkjc_proxy_url: str = ""
-    ai_gateway_api_key: str = ""
-    llm_base_url: str = "https://ai-gateway.vercel.sh/v1"
-    llm_model: str = "google/gemini-2.5-flash"
     num_simulations: int = 10_000
 
 

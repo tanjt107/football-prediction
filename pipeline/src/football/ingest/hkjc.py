@@ -375,26 +375,48 @@ def ingest_hkjc(db: Database, proxy_url: str = "") -> int:
     return count
 
 
-def sync_hkjc_history(db: Database, proxy_url: str = "", days: int = 365) -> tuple[int, int]:
+def sync_hkjc_history(db: Database, proxy_url: str = "", days: int = 365, max_dates: int = 25) -> tuple[int, int]:
     sync_hkjc_team_names(db, proxy_url)
     end_dt = datetime.now(timezone.utc)
     start_dt = end_dt - timedelta(days=days)
+
+    peak_rows = db.fetch_all(
+        """
+        with ranked as (
+          select m.league_id, (m.kickoff_at at time zone 'Asia/Hong_Kong')::date as d, count(*) as n,
+                 row_number() over (partition by m.league_id order by count(*) desc, max(m.kickoff_at) desc) as rn
+          from public.matches m
+          join public.leagues l on l.id = m.league_id
+          join public.teams ht on ht.id = m.home_team_id
+          join public.teams at on at.id = m.away_team_id
+          where m.kickoff_at between %s and %s
+            and (l.hkjc_id is null or ht.hkjc_id is null or at.hkjc_id is null)
+          group by m.league_id, (m.kickoff_at at time zone 'Asia/Hong_Kong')::date
+        )
+        select d, sum(n) as unmapped from ranked where rn <= 2 group by d order by unmapped desc limit %s
+        """,
+        (start_dt, end_dt - timedelta(days=1), max_dates),
+    )
+    target_dates = [r["d"].strftime("%Y-%m-%d") for r in peak_rows]
+    if not target_dates:
+        logging.info("HKJC history sync: no unmapped peak dates found")
+        return 0, 0
+
+    mapped_teams = {int(r["id"]) for r in db.fetch_all("select id from public.teams where hkjc_id is not null")}
+    mapped_leagues = {int(r["id"]) for r in db.fetch_all("select id from public.leagues where hkjc_id is not null")}
     by_day: dict[str, list[dict[str, Any]]] = {}
     for w in _load_match_window(db, start_dt - timedelta(days=2), end_dt + timedelta(days=2)):
         by_day.setdefault(w["kickoff_at"].strftime("%Y-%m-%d"), []).append(w)
 
     tm_total, lg_total, matched = 0, 0, 0
     with httpx.Client(headers={"content-type": "application/json"}, timeout=25.0) as client:
-        cursor = end_dt - timedelta(days=1)
-        while cursor > start_dt:
-            win_start = max(start_dt, cursor - timedelta(days=28))
-            s_str, e_str = win_start.strftime("%Y-%m-%d"), cursor.strftime("%Y-%m-%d")
+        for d_str in target_dates:
             page, fetched, total, tm_updates, lg_updates = 1, 0, None, {}, {}
             while total is None or fetched < total:
                 try:
-                    data = _post_gql(proxy_url, {"query": _RESULTS_QUERY, "variables": {"startDate": s_str, "endDate": e_str, "startIndex": (page - 1) * 20 + 1, "endIndex": page * 20}}, client)
+                    data = _post_gql(proxy_url, {"query": _RESULTS_QUERY, "variables": {"startDate": d_str, "endDate": d_str, "startIndex": (page - 1) * 20 + 1, "endIndex": page * 20}}, client)
                 except Exception as exc:
-                    logging.warning("HKJC history %s..%s p%d skipped: %s", s_str, e_str, page, exc)
+                    logging.warning("HKJC history %s p%d skipped: %s", d_str, page, exc)
                     break
                 total = int((data.get("matchNumByDate") or {}).get("total") or 0)
                 batch = data.get("matches") or []
@@ -406,19 +428,24 @@ def sync_hkjc_history(db: Database, proxy_url: str = "", days: int = 365) -> tup
                     trn, ht, at = raw.get("tournament") or {}, raw.get("homeTeam") or {}, raw.get("awayTeam") or {}
                     cands = [w for d in (-1, 0, 1) for w in by_day.get((ko.astimezone(timezone.utc) + timedelta(days=d)).strftime("%Y-%m-%d"), ())]
                     if hit := match_hkjc_by_schedule({"kickoff_at": ko, "home_name_en": ht.get("name_en"), "away_name_en": at.get("name_en")}, cands, None, None):
+                        hid, aid, lid = int(hit["home_team_id"]), int(hit["away_team_id"]), int(hit["league_id"])
+                        if hid in mapped_teams and aid in mapped_teams and lid in mapped_leagues:
+                            continue
                         matched += 1
-                        if ht.get("id"):
-                            tm_updates[int(hit["home_team_id"])] = (str(ht["id"]), ht.get("name_ch"))
-                        if at.get("id"):
-                            tm_updates[int(hit["away_team_id"])] = (str(at["id"]), at.get("name_ch"))
-                        if trn.get("code"):
-                            lg_updates[int(hit["league_id"])] = (str(trn["code"]), trn.get("name_ch"))
+                        if ht.get("id") and hid not in mapped_teams:
+                            tm_updates[hid] = (str(ht["id"]), ht.get("name_ch"))
+                            mapped_teams.add(hid)
+                        if at.get("id") and aid not in mapped_teams:
+                            tm_updates[aid] = (str(at["id"]), at.get("name_ch"))
+                            mapped_teams.add(aid)
+                        if trn.get("code") and lid not in mapped_leagues:
+                            lg_updates[lid] = (str(trn["code"]), trn.get("name_ch"))
+                            mapped_leagues.add(lid)
                 page += 1
             _apply_links(db, tm_updates, lg_updates)
             tm_total += len(tm_updates)
             lg_total += len(lg_updates)
-            logging.info("HKJC history %s..%s: %d fetched, %d matched", s_str, e_str, fetched, matched)
-            cursor = win_start - timedelta(days=1)
+            logging.info("HKJC peak date %s: %d fetched, +%d teams, +%d leagues", d_str, fetched, len(tm_updates), len(lg_updates))
 
-    logging.info("HKJC history sync: %d matches -> %d team updates, %d league updates", matched, tm_total, lg_total)
+    logging.info("HKJC history sync (%d peak dates): %d matches -> +%d teams, +%d leagues", len(target_dates), matched, tm_total, lg_total)
     return tm_total, lg_total
