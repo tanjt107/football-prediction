@@ -11,22 +11,117 @@ from football.db import Database
 HKJC_URL = "https://info.cld.hkjc.com/graphql/base/"
 
 _MATCHES_QUERY = """
-query matchList($fbOddsTypes: [FBOddsType]!, $fbOddsTypesM: [FBOddsType]!, $showAllMatch: Boolean) {
-  matches(fbOddsTypes: $fbOddsTypesM, showAllMatch: $showAllMatch) {
-    id kickOffTime
-    homeTeam { id name_en name_ch }
-    awayTeam { id name_en name_ch }
-    tournament { id code name_en name_ch }
-    venue { code }
-    foPools(fbOddsTypes: $fbOddsTypes) {
-      oddsType
-      lines { condition main combinations { str currentOdds } }
-    }
-  }
-}
-"""
+      query matchList($startIndex: Int, $endIndex: Int,$startDate: String, $endDate: String, $matchIds: [String], $tournIds: [String], $fbOddsTypes: [FBOddsType]!, $fbOddsTypesM: [FBOddsType]!, $inplayOnly: Boolean, $featuredMatchesOnly: Boolean, $frontEndIds: [String], $earlySettlementOnly: Boolean, $showAllMatch: Boolean) {
+        matches(startIndex: $startIndex,endIndex: $endIndex, startDate: $startDate, endDate: $endDate, matchIds: $matchIds, tournIds: $tournIds, fbOddsTypes: $fbOddsTypesM, inplayOnly: $inplayOnly, featuredMatchesOnly: $featuredMatchesOnly, frontEndIds: $frontEndIds, earlySettlementOnly: $earlySettlementOnly, showAllMatch: $showAllMatch) {
+          id
+          frontEndId
+          matchDate
+          kickOffTime
+          status
+          updateAt
+          sequence
+          esIndicatorEnabled
+          homeTeam {
+            id
+            name_en
+            name_ch
+          }
+          awayTeam {
+            id
+            name_en
+            name_ch
+          }
+          tournament {
+            id
+            frontEndId
+            nameProfileId
+            isInteractiveServiceAvailable
+            code
+            name_en
+            name_ch
+          }
+          isInteractiveServiceAvailable
+          inplayDelay
+          venue {
+            code
+            name_en
+            name_ch
+          }
+          tvChannels {
+            code
+            name_en
+            name_ch
+          }
+          liveEvents {
+            id
+            code
+          }
+          featureStartTime
+          featureMatchSequence
+          poolInfo {
+            normalPools
+            inplayPools
+            sellingPools
+            ntsInfo
+            entInfo
+          }
+          runningResult {
+            homeScore
+            awayScore
+            corner
+          }
+          runningResultExtra {
+            homeScore
+            awayScore
+            corner
+          }
+          adminOperation {
+            remark {
+              typ
+            }
+          }
+          foPools(fbOddsTypes: $fbOddsTypes) {
+            id
+            status
+            oddsType
+            instNo
+            inplay
+            name_ch
+            name_en
+            updateAt
+            expectedSuspendDateTime
+            lines {
+              lineId
+              status
+              condition
+              main
+              combinations {
+                combId
+                str
+                status
+                offerEarlySettlement
+                currentOdds
+                selections {
+                  selId
+                  str
+                  name_ch
+                  name_en
+                }
+              }
+            }
+          }
+        }
+      }
+      """
 
-_TEAM_LIST_QUERY = "query teamList { teamList { id name_ch name_en } }"
+_TEAM_LIST_QUERY = """query teamList {
+  teamList {
+    id
+    code
+    name_ch
+    name_en
+  }
+}"""
 
 
 def _post_gql(proxy_url: str, payload: dict[str, Any]) -> dict[str, Any]:
