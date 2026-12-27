@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from difflib import SequenceMatcher
 import logging
+import re
 import time
 from typing import Any
 
@@ -10,6 +11,14 @@ import httpx
 from football.db import Database
 
 _HEADERS = {"User-Agent": "FootballAnalysisBot/3.0 (https://github.com/football-prediction; contact@football-analysis)"}
+_ZH_SUFFIX_RE = re.compile(r"(男子|女子)?(國家)?(足球代表隊|足球隊|足球會|足球俱樂部|體育會|體育俱樂部)$")
+
+
+def _clean_zh(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    cleaned = _ZH_SUFFIX_RE.sub("", raw.strip()).strip()
+    return cleaned or raw.strip()
 
 
 def _wd_get(client: httpx.Client, params: dict[str, Any], state: dict[str, bool]) -> dict[str, Any] | None:
@@ -27,18 +36,24 @@ def lookup_wikidata(
     client: httpx.Client,
     name: str,
     country: str,
-    is_league: bool,
+    kind: str,
     state: dict[str, bool],
     known_tm_id: str | None = None,
 ) -> tuple[str | None, str | None]:
-    prop = "P7441" if is_league else "P7223"
-    query = name if is_league or not country or country.lower() in name.lower() else f"{name} {country}"
+    prop = "P7441" if kind == "League" else "P7223"
+    if kind == "International":
+        query = f"{name} national football team"
+    elif kind == "League":
+        query = f"{name} football"
+    else:
+        query = f"{name} {country} football" if country and country.lower() not in name.lower() else f"{name} football"
+
     try:
-        r1 = _wd_get(client, {"action": "wbsearchentities", "search": query, "language": "en", "limit": 5}, state)
-        qids = [h["id"] for h in ((r1 or {}).get("search") or [])]
+        r1 = _wd_get(client, {"action": "query", "list": "search", "srsearch": query, "srlimit": 5}, state)
+        qids = [h["title"] for h in (((r1 or {}).get("query") or {}).get("search") or [])]
         r2 = _wd_get(
             client,
-            {"action": "wbgetentities", "ids": "|".join(qids), "props": "claims|labels", "languages": "en|zh-hk|zh-hant|zh-tw"},
+            {"action": "wbgetentities", "ids": "|".join(qids), "props": "claims|labels", "languages": "en|zh-hk|zh-hant|zh-tw|zh"},
             state,
         ) if qids else None
         for qid in qids:
@@ -52,16 +67,16 @@ def lookup_wikidata(
             if known_tm_id:
                 if tm_val != str(known_tm_id):
                     continue
-            elif SequenceMatcher(None, name.lower(), en_lbl.lower()).ratio() < 0.55 and name.lower() not in en_lbl.lower():
+            elif SequenceMatcher(None, name.lower(), en_lbl.lower()).ratio() < 0.45 and name.lower() not in en_lbl.lower():
                 continue
-            zh = next((labels[k]["value"] for k in ("zh-hk", "zh-hant", "zh-tw") if k in labels), None)
-            return tm_val, zh
+            zh_raw = next((labels[k]["value"] for k in ("zh-hk", "zh-hant", "zh-tw", "zh") if k in labels), None)
+            return tm_val, (zh_raw if kind == "League" else _clean_zh(zh_raw))
     except Exception:
         return None, None
     return None, None
 
 
-def enrich_from_wikidata(db: Database, limit: int = 40) -> tuple[int, int]:
+def enrich_from_wikidata(db: Database, limit: int = 50) -> tuple[int, int]:
     db.execute(
         """
         update public.leagues l set name_zh = o.tournament_name_zh
@@ -77,7 +92,8 @@ def enrich_from_wikidata(db: Database, limit: int = 40) -> tuple[int, int]:
             select l.id, l.footystats_name, l.country, l.transfermarkt_id from public.leagues l
             where (l.transfermarkt_id is null or l.name_zh is null)
               and (l.ai_verified_at is null or exists (select 1 from public.hkjc_odds o where o.league_id = l.id))
-            order by exists (select 1 from public.hkjc_odds o where o.league_id = l.id) desc, l.display_order, l.id
+            order by exists (select 1 from public.hkjc_odds o where o.league_id = l.id) desc,
+                     (l.country in ('Hong Kong', 'China')) desc, l.display_order, l.id
             limit %s
             """,
             (limit,),
@@ -86,7 +102,7 @@ def enrich_from_wikidata(db: Database, limit: int = 40) -> tuple[int, int]:
         for lg in leagues:
             if state["throttled"]:
                 break
-            tm_id, zh = lookup_wikidata(wd, lg["footystats_name"], lg["country"] or "", True, state, lg["transfermarkt_id"])
+            tm_id, zh = lookup_wikidata(wd, lg["footystats_name"], lg["country"] or "", "League", state, lg["transfermarkt_id"])
             lg_rows.append((tm_id, zh, int(lg["id"])))
         if lg_rows:
             db.executemany(
@@ -97,10 +113,12 @@ def enrich_from_wikidata(db: Database, limit: int = 40) -> tuple[int, int]:
 
         teams = db.fetch_all(
             """
-            select t.id, t.name_en, t.country, t.transfermarkt_id from public.teams t left join public.leagues l on l.id = t.league_id
+            select t.id, t.name_en, t.country, t.type, t.transfermarkt_id from public.teams t left join public.leagues l on l.id = t.league_id
             where (t.transfermarkt_id is null or t.name_zh is null)
               and (t.ai_verified_at is null or exists (select 1 from public.hkjc_odds o where t.id in (o.home_team_id, o.away_team_id)))
             order by exists (select 1 from public.hkjc_odds o where t.id in (o.home_team_id, o.away_team_id)) desc,
+                     (t.country in ('Hong Kong', 'China', 'Macau')) desc,
+                     (t.type = 'International') desc,
                      exists (select 1 from public.matches m where m.status = 'incomplete' and t.id in (m.home_team_id, m.away_team_id)) desc,
                      coalesce(l.display_order, 99) asc, t.id asc
             limit %s
@@ -112,7 +130,7 @@ def enrich_from_wikidata(db: Database, limit: int = 40) -> tuple[int, int]:
             if state["throttled"]:
                 break
             known = str(t["transfermarkt_id"]) if t["transfermarkt_id"] else None
-            tm_id, zh = lookup_wikidata(wd, t["name_en"], t["country"] or "", False, state, known)
+            tm_id, zh = lookup_wikidata(wd, t["name_en"], t["country"] or "", t["type"], state, known)
             tm_int = int(tm_id) if tm_id and tm_id.isdigit() else None
             tm_rows.append((tm_int, zh, int(t["id"])))
         if tm_rows:
