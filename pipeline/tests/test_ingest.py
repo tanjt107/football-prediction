@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from football.ingest.footystats import normalize_match, select_seasons_to_sync
 from football.ingest.hkjc import match_hkjc_by_schedule, parse_hkjc_match
+from football.ingest.wikidata import _clean_zh
 
 
 def test_parse_hkjc_match_had_hdc_and_neutral():
@@ -87,3 +88,9 @@ def test_match_hkjc_by_schedule():
     cands = [{"id": 77, "league_id": 10, "home_team_id": 1, "away_team_id": 2, "kickoff_at": ko, "home_en": "Arsenal FC", "away_en": "Liverpool FC"}]
     hit = match_hkjc_by_schedule({"kickoff_at": ko, "home_name_en": "Arsenal", "away_name_en": "Liverpool"}, cands, None, None)
     assert hit is not None and hit["id"] == 77
+
+
+def test_clean_zh_strips_suffix():
+    assert _clean_zh("理文足球會") == "理文"
+    assert _clean_zh("香港足球代表隊") == "香港"
+    assert _clean_zh("南通支云足球俱乐部") in ("南通支雲", "南通支云")

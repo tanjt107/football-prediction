@@ -11,14 +11,20 @@ import httpx
 from football.db import Database
 
 _HEADERS = {"User-Agent": "FootballAnalysisBot/3.0 (https://github.com/football-prediction; contact@football-analysis)"}
-_ZH_SUFFIX_RE = re.compile(r"(男子|女子)?(國家)?(足球代表隊|足球隊|足球會|足球俱樂部|體育會|體育俱樂部)$")
+_ZH_SUFFIX_RE = re.compile(r"(男子|女子)?(國家)?(足球代表隊|足球代表队|足球隊|足球队|足球會|足球会|足球俱樂部|足球俱乐部|體育會|体育会|體育俱樂部|体育俱乐部|俱樂部|俱乐部)$")
 
 
 def _clean_zh(raw: str | None) -> str | None:
     if not raw:
         return None
-    cleaned = _ZH_SUFFIX_RE.sub("", raw.strip()).strip()
-    return cleaned or raw.strip()
+    s = raw.strip()
+    try:
+        import zhconv
+        s = zhconv.convert(s, "zh-hk")
+    except ImportError:
+        pass
+    cleaned = _ZH_SUFFIX_RE.sub("", s).strip()
+    return cleaned or s
 
 
 def _wd_get(client: httpx.Client, params: dict[str, Any], state: dict[str, bool]) -> dict[str, Any] | None:
@@ -77,6 +83,16 @@ def lookup_wikidata(
 
 
 def enrich_from_wikidata(db: Database, limit: int = 50) -> tuple[int, int]:
+    # Normalize any previously stored Simplified Chinese / "足球俱樂部" suffixes on non-HKJC teams
+    dirty = db.fetch_all("select id, name_zh from public.teams where hkjc_id is null and name_zh is not null")
+    cleaned_updates = [
+        (c, int(r["id"]))
+        for r in dirty
+        if (c := _clean_zh(r["name_zh"])) and c != r["name_zh"]
+    ]
+    if cleaned_updates:
+        db.executemany("update public.teams set name_zh = %s where id = %s", cleaned_updates)
+
     db.execute(
         """
         update public.leagues l set name_zh = o.tournament_name_zh
