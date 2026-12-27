@@ -11,7 +11,7 @@ from football.config import DEFAULT_PARAMS, ModelParams
 from football.db import Database
 from football.model.calibration import evaluate_predictions
 from football.model.probs import expected_goals, kelly_fraction, match_probs
-from football.model.simulator import SimMatch, SimTeam, simulate_league
+from football.model.simulator import SimMatch, SimTeam, simulate_cup, simulate_league
 from football.model.solver import MatchInput, TeamInput, fit_dixon_coles
 from football.model.tune import tune_hyperparameters
 
@@ -161,9 +161,9 @@ def run_solve(db: Database, team_type: Literal["Club", "International"]) -> None
 
 
 def run_simulate(db: Database, n_sims: int = 10_000) -> None:
-    db.execute("delete from public.simulations where league_id in (select id from public.leagues where not is_league or season_status = 'Completed')")
+    db.execute("delete from public.simulations where league_id in (select id from public.leagues where not is_simulate or season_status = 'Completed')")
     for lg in db.fetch_all(
-        "select id, footystats_name, type, division, latest_season_id, sim_config from public.leagues where is_simulate and is_league and season_status != 'Completed' and latest_season_id is not null"
+        "select id, footystats_name, type, division, is_league, latest_season_id, sim_config, stage_tables from public.leagues where is_simulate and season_status != 'Completed' and latest_season_id is not null"
     ):
         run = db.fetch_one("select id, rho from public.solver_runs where team_type = %s order by as_of desc limit 1", (lg["type"],))
         lr = run and db.fetch_one("select avg_goal, home_adv from public.league_ratings where run_id = %s and division = %s", (run["id"], lg["division"]))
@@ -179,23 +179,40 @@ def run_simulate(db: Database, n_sims: int = 10_000) -> None:
             """,
             (run["id"], lg["latest_season_id"]),
         )
-        m_rows = db.fetch_all("select home_team_id, away_team_id, home_goals, away_goals, is_neutral from public.matches where season_id = %s", (lg["latest_season_id"],))
+        m_rows = db.fetch_all("select round_id, home_team_id, away_team_id, home_goals, away_goals, is_neutral from public.matches where season_id = %s", (lg["latest_season_id"],))
         if not t_rows or not m_rows:
             continue
 
         ratings_by_id = {int(r["id"]): float(r["rating_linear"]) for r in t_rows}
         sim_teams = [SimTeam(int(r["id"]), float(r["offence"]), float(r["defence"])) for r in t_rows]
-        sim_matches = [SimMatch(int(m["home_team_id"]), int(m["away_team_id"]), m["home_goals"], m["away_goals"], bool(m["is_neutral"])) for m in m_rows]
-        outs = simulate_league(sim_teams, sim_matches, float(lr["avg_goal"]), float(lr["home_adv"]), float(run["rho"]), n_sims=n_sims, split_size=(lg.get("sim_config") or {}).get("split_size"))
+        if lg["is_league"]:
+            sim_matches = [SimMatch(int(m["home_team_id"]), int(m["away_team_id"]), m["home_goals"], m["away_goals"], bool(m["is_neutral"])) for m in m_rows]
+            outs = simulate_league(sim_teams, sim_matches, float(lr["avg_goal"]), float(lr["home_adv"]), float(run["rho"]), n_sims=n_sims, split_size=(lg.get("sim_config") or {}).get("split_size"))
+            round_cols, pos_count = [], len(sim_teams)
+        else:
+            stage = next((st for st in (lg.get("stage_tables") or []) if st.get("teams") or st.get("groups")), None)
+            if not stage:
+                continue
+            groups_map = [(g["name"], [int(x) for x in g["teams"]]) for g in stage["groups"] if g.get("teams")] if stage.get("groups") else [("League", [int(x) for x in stage["teams"]])]
+            stage_ms = [
+                SimMatch(int(m["home_team_id"]), int(m["away_team_id"]), m["home_goals"], m["away_goals"], bool(m["is_neutral"]))
+                for m in m_rows
+                if m["round_id"] is None or int(m["round_id"]) == int(stage["round_id"])
+            ]
+            round_cols, outs = simulate_cup(sim_teams, stage_ms, groups_map, float(lr["avg_goal"]), float(lr["home_adv"]), float(run["rho"]), n_sims=n_sims)
+            pos_count = 0
+            if not outs:
+                continue
+
         db.execute(
             """
             insert into public.simulations (league_id, rows, round_columns, position_count, updated_at)
             values (%s,%s,%s,%s,now())
             on conflict (league_id) do update set rows=excluded.rows, round_columns=excluded.round_columns, position_count=excluded.position_count, updated_at=now()
             """,
-            (int(lg["id"]), [{**o.__dict__, "rating_linear": ratings_by_id.get(o.team_id)} for o in outs], [], len(sim_teams)),
+            (int(lg["id"]), [{**o.__dict__, "rating_linear": ratings_by_id.get(o.team_id)} for o in outs], round_cols, pos_count),
         )
-        logging.info("Simulated %s (%d teams)", lg["footystats_name"], len(sim_teams))
+        logging.info("Simulated %s (%d teams, cup=%s)", lg["footystats_name"], len(outs), not lg["is_league"])
 
 
 def run_calibrate(db: Database) -> None:
@@ -238,3 +255,48 @@ def run_tune(db: Database, team_type: Literal["Club", "International"]) -> None:
             "insert into public.model_config (team_type, params, val_log_loss, val_rps, val_brier, is_active) values (%s,%s,%s,%s,%s,true)",
             (team_type, outcome.best_params.model_dump(), outcome.best_metrics.log_loss, outcome.best_metrics.rps, outcome.best_metrics.brier_score),
         )
+
+
+
+def run_backfill_calibration(db: Database, months: int = 18) -> None:
+    now = datetime.now(timezone.utc)
+    cutoffs = [now - timedelta(days=30 * k) for k in range(months, 0, -1)]
+    samples: list[tuple[datetime, list[float], int]] = []
+
+    for team_type in ("Club", "International"):
+        _, params = _active_params(db, team_type)
+        matches, teams = _load_inputs(db, team_type)
+        if not matches:
+            continue
+        for c in cutoffs:
+            train = [m for m in matches if m.kickoff_at < c]
+            val = [m for m in matches if c <= m.kickoff_at < c + timedelta(days=30)]
+            if len(train) < 30 or not val:
+                continue
+            fit = fit_dixon_coles(train, teams, as_of=c, params=params)
+            lg_map, tm_map = {lg.division: lg for lg in fit.leagues}, {t.id: t for t in fit.teams}
+            for m in val:
+                lg, ht, at = lg_map.get(m.division), tm_map.get(m.home_id), tm_map.get(m.away_id)
+                if not (lg and ht and at):
+                    continue
+                he, ae = expected_goals(lg.avg_goal, lg.home_adv, ht.offence, ht.defence, at.offence, at.defence, m.is_neutral)
+                ph, pd, pa = match_probs(he, ae, "0", fit.rho)
+                out = 0 if m.home_goals > m.away_goals else 2 if m.home_goals < m.away_goals else 1
+                samples.append((m.kickoff_at, [ph, pd, pa], out))
+
+    for period, days in (("90d", 90), ("365d", 365), ("all", 3650)):
+        sub = [x for x in samples if x[0] >= now - timedelta(days=days)]
+        if not sub:
+            continue
+        s = evaluate_predictions(np.array([x[1] for x in sub], dtype=np.float64), np.array([x[2] for x in sub], dtype=np.int32))
+        db.execute(
+            """
+            insert into public.calibration_metrics (period, scope, matches_count, log_loss, rps, brier_score, accuracy, bins, updated_at)
+            values (%s,'all',%s,%s,%s,%s,%s,%s,now())
+            on conflict (period, scope) do update set
+              matches_count=excluded.matches_count, log_loss=excluded.log_loss, rps=excluded.rps,
+              brier_score=excluded.brier_score, accuracy=excluded.accuracy, bins=excluded.bins, updated_at=now()
+            """,
+            (period, s.matches_count, s.log_loss, s.rps, s.brier_score, s.accuracy, [b.__dict__ for b in s.bins]),
+        )
+    logging.info("Backfilled walk-forward calibration from %d out-of-sample matches", len(samples))

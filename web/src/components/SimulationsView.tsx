@@ -21,8 +21,16 @@ export function SimulationsView({ leagues }: { leagues: SimulationLeague[] }) {
 
   const active = leagues.find((l) => l.league_id === selectedId) ?? leagues[0];
 
+  const isCup = (active?.round_columns.length ?? 0) > 0;
+
   const probCols = useMemo(() => {
     if (!active) return [];
+    if (isCup) {
+      const labels: Record<string, string> = { playoff: "Playoff", r32: "R32", r16: "R16", qf: "QF", sf: "SF", final: "Final", winner: t("champ") };
+      return active.round_columns.map((rc) => ({
+        key: `r:${rc}`, label: labels[rc] ?? rc.toUpperCase(), get: (r: SimulationRow) => r.rounds[rc] ?? 0, neg: false,
+      }));
+    }
     const n = active.position_count;
     if (showFull) {
       return Array.from({ length: n }, (_, i) => ({
@@ -39,7 +47,7 @@ export function SimulationsView({ leagues }: { leagues: SimulationLeague[] }) {
       cols.push({ key: "rel", label: t("relegation"), get: (r) => sumPos(r, n - active.relegation_spots + 1, n), neg: true });
     }
     return cols;
-  }, [active, showFull, t]);
+  }, [active, isCup, showFull, t]);
 
   const rows = useMemo(() => {
     if (!active) return [];
@@ -48,7 +56,7 @@ export function SimulationsView({ leagues }: { leagues: SimulationLeague[] }) {
       sortCol === "rating" ? (r.rating_linear ?? -99)
         : sortCol === "xPts" ? r.expected_points
         : sortCol === "xGD" ? r.expected_gd
-        : col ? col.get(r) : (r.positions._1 ?? 0);
+        : col ? col.get(r) : (r.rounds.winner ?? r.positions._1 ?? 0);
     return active.rows.toSorted((a, b) => (sortDesc ? val(b) - val(a) : val(a) - val(b)) || b.expected_points - a.expected_points);
   }, [active, probCols, sortCol, sortDesc]);
 
@@ -79,9 +87,11 @@ export function SimulationsView({ leagues }: { leagues: SimulationLeague[] }) {
           ))}
         </div>
         <div className="flex items-center gap-3">
-          <button type="button" onClick={() => setShowFull((v) => !v)} className="field cursor-pointer font-medium">
-            {showFull ? t("summaryView") : t("fullMatrix")}
-          </button>
+          {!isCup ? (
+            <button type="button" onClick={() => setShowFull((v) => !v)} className="field cursor-pointer font-medium">
+              {showFull ? t("summaryView") : t("fullMatrix")}
+            </button>
+          ) : null}
           <span className="text-xs text-slate-500">{t("updatedAt")}: {formatTime(active.updated_at)}</span>
         </div>
       </div>

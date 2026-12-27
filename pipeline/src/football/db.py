@@ -30,7 +30,7 @@ class Database:
 
     def fetch_one(self, sql: str, params: Sequence[Any] | None = None) -> dict[str, Any] | None:
         with self.conn.cursor() as cur:
-            cur.execute(sql, params)
+            cur.execute(sql, tuple(self._adapt(v) for v in params) if params else None)
             return cur.fetchone()
 
     def execute(self, sql: str, params: Sequence[Any] | None = None) -> None:

@@ -221,3 +221,123 @@ def simulate_knockout_bracket(
             bracket = [(next_teams[i], next_teams[i + 1]) for i in range(0, len(next_teams), 2)]
 
     return {tid: {k: round(v, 4) for k, v in rounds.items() if v > 0} for tid, rounds in counts.items()}
+
+
+def _run_knockout_from_arrays(
+    team_ids: list[np.ndarray],
+    team_map: dict[int, SimTeam],
+    avg_goal: float,
+    home_adv: float,
+    rho: float,
+    rng: np.random.Generator,
+    two_legs_before_final: bool = True,
+) -> tuple[list[str], dict[int, dict[str, float]]]:
+    n = len(team_ids)
+    names_by_size = {32: "r32", 16: "r16", 8: "qf", 4: "sf", 2: "final"}
+    round_cols: list[str] = []
+    probs: dict[int, dict[str, float]] = {tid: {} for tid in team_map}
+    cur = team_ids
+    while len(cur) >= 2:
+        r_name = names_by_size.get(len(cur), f"r{len(cur)}")
+        round_cols.append(r_name)
+        is_final = len(cur) == 2
+        nxt: list[np.ndarray] = []
+        for i in range(0, len(cur), 2):
+            ta, tb = cur[i], cur[i + 1]
+            for arr in (ta, tb):
+                vals, cnts = np.unique(arr, return_counts=True)
+                for tid, cnt in zip(vals, cnts):
+                    probs[int(tid)][r_name] = probs[int(tid)].get(r_name, 0.0) + float(cnt) / len(arr)
+            nxt.append(
+                _simulate_knockout_tie(ta, tb, team_map, avg_goal, home_adv, rho, two_legs_before_final and not is_final, is_final, rng)
+            )
+        cur = nxt
+    round_cols.append("winner")
+    vals, cnts = np.unique(cur[0], return_counts=True)
+    for tid, cnt in zip(vals, cnts):
+        probs[int(tid)]["winner"] = round(float(cnt) / len(cur[0]), 4)
+    return round_cols, {tid: {k: round(v, 4) for k, v in d.items() if v > 0} for tid, d in probs.items()}
+
+
+def simulate_cup(
+    teams: Sequence[SimTeam],
+    matches: Sequence[SimMatch],
+    groups_map: list[tuple[str, list[int]]],
+    avg_goal: float,
+    home_adv: float,
+    rho: float,
+    n_sims: int = 10_000,
+    seed: int = 42,
+) -> tuple[list[str], list[SimTeamOutput]]:
+    rng = np.random.default_rng(seed)
+    team_map = {t.team_id: t for t in teams}
+    ordered_ids = [tid for _, tids in groups_map for tid in tids if tid in team_map]
+    team_idx = {tid: i for i, tid in enumerate(ordered_ids)}
+    n_teams = len(ordered_ids)
+    if n_teams < 4:
+        return [], []
+
+    pts = np.zeros((n_teams, n_sims), dtype=np.float64)
+    gd = np.zeros((n_teams, n_sims), dtype=np.float64)
+    gf = np.zeros((n_teams, n_sims), dtype=np.float64)
+    for m in matches:
+        if m.home_id not in team_idx or m.away_id not in team_idx:
+            continue
+        if m.home_goals is not None and m.away_goals is not None:
+            hg, ag = np.full(n_sims, m.home_goals, dtype=np.int32), np.full(n_sims, m.away_goals, dtype=np.int32)
+        else:
+            ht, at = team_map[m.home_id], team_map[m.away_id]
+            he, ae = expected_goals(avg_goal, home_adv, ht.offence, ht.defence, at.offence, at.defence, m.is_neutral)
+            hg, ag = sample_scorelines(he, ae, rho, n_sims, rng)
+        _apply_match_results(pts, gd, gf, team_idx[m.home_id], team_idx[m.away_id], hg, ag)
+
+    group_orders: list[np.ndarray] = []
+    for _, tids in groups_map:
+        idxs = [team_idx[tid] for tid in tids if tid in team_idx]
+        if not idxs:
+            continue
+        ranks = _rank_table(pts[idxs], gd[idxs], gf[idxs], rng)
+        arr_ids = np.array([ordered_ids[i] for i in idxs], dtype=np.int64)
+        ord_by_pos = np.empty_like(ranks)
+        ord_by_pos[ranks, np.arange(n_sims)] = arr_ids[:, None]
+        group_orders.append(ord_by_pos)
+
+    extra_cols: list[str] = []
+    extra_probs: dict[int, dict[str, float]] = {tid: {} for tid in ordered_ids}
+    if len(group_orders) == 1 and group_orders[0].shape[0] >= 24:
+        ord0 = group_orders[0]
+        extra_cols = ["playoff"]
+        for pos in range(8, 24):
+            vals, cnts = np.unique(ord0[pos], return_counts=True)
+            for tid, cnt in zip(vals, cnts):
+                extra_probs[int(tid)]["playoff"] = extra_probs[int(tid)].get("playoff", 0.0) + float(cnt) / n_sims
+        po_winners = [
+            _simulate_knockout_tie(ord0[8 + k], ord0[23 - k], team_map, avg_goal, home_adv, rho, True, False, rng)
+            for k in range(8)
+        ]
+        r16_seeds = [x for pair in zip([ord0[k] for k in range(8)], po_winners) for x in pair]
+    elif len(group_orders) == 2 and all(g.shape[0] >= 8 for g in group_orders):
+        r16_seeds = []
+        for g in group_orders:
+            for k in range(4):
+                r16_seeds.extend([g[k], g[7 - k]])
+    else:
+        top_k = 2 if all(g.shape[0] >= 2 for g in group_orders) else 1
+        qual = [g[p] for p in range(top_k) for g in group_orders]
+        pow2 = 1 << (len(qual).bit_length() - 1)
+        qual = qual[:pow2]
+        r16_seeds = [x for pair in zip(qual[: pow2 // 2], reversed(qual[pow2 // 2 :])) for x in pair]
+
+    ko_cols, ko_probs = _run_knockout_from_arrays(r16_seeds, team_map, avg_goal, home_adv, rho, rng)
+    cols = extra_cols + ko_cols
+    outs = [
+        SimTeamOutput(
+            team_id=tid,
+            group=None,
+            projected_points=round(float(pts[i].mean()), 1),
+            projected_gd=round(float(gd[i].mean()), 1),
+            rounds={**{k: round(v, 4) for k, v in extra_probs[tid].items() if v > 0}, **ko_probs.get(tid, {})},
+        )
+        for i, tid in enumerate(ordered_ids)
+    ]
+    return cols, outs

@@ -205,9 +205,8 @@ export async function getSimulations(): Promise<SimulationLeague[]> {
   if (!sb) return [];
   const { data: sims } = await sb
     .from("simulations")
-    .select("league_id, rows, round_columns, position_count, updated_at, league:leagues!inner(id, name_en, name_zh, season_status, is_league, display_order, sim_config)")
-    .neq("league.season_status", "Completed")
-    .eq("league.is_league", true);
+    .select("league_id, rows, round_columns, position_count, updated_at, league:leagues!inner(id, name_en, name_zh, season_status, display_order, sim_config)")
+    .neq("league.season_status", "Completed");
   if (!sims?.length) return [];
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

@@ -10,7 +10,7 @@ on:
         description: Pipeline command
         type: choice
         default: run-all
-        options: [run-all, ingest, match, solve, simulate, calibrate]
+        options: [run-all, ingest, match, solve, simulate, calibrate, sync-hkjc-history, backfill-calibration]
       team_type:
         description: Team type
         type: choice

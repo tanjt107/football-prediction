@@ -70,11 +70,13 @@ def normalize_match(raw: dict[str, Any], league_id: int, season_id: int, season_
     done = raw.get("status") == "complete"
     h_xg, a_xg = float(raw.get("team_a_xg") or 0), float(raw.get("team_b_xg") or 0)
     timings_ok = raw.get("goal_timings_recorded") == 1
+    rid = raw.get("roundID")
     return (
         int(raw["id"]),
         season_id,
         season_year,
         league_id,
+        int(rid) if rid else None,
         datetime.fromtimestamp(int(raw["date_unix"]), tz=timezone.utc),
         str(raw.get("status", "incomplete")),
         int(raw["homeID"]),
@@ -87,6 +89,21 @@ def normalize_match(raw: dict[str, Any], league_id: int, season_id: int, season_
         h_xg if h_xg > 0 else None,
         a_xg if a_xg > 0 else None,
     )
+
+
+def _fetch_stage_tables(client: httpx.Client, api_key: str, season_id: int) -> list[dict[str, Any]]:
+    data = _get(client, "league-tables", {"key": api_key, "season_id": season_id})
+    specs = data.get("specific_tables") if isinstance(data, dict) else []
+    out = []
+    for sp in specs or []:
+        teams = [int(r["id"]) for r in (sp.get("table") or []) if r.get("id")]
+        groups = [
+            {"name": str(g.get("name") or ""), "teams": [int(r["id"]) for r in (g.get("table") or []) if r.get("id")]}
+            for g in (sp.get("groups") or [])
+        ]
+        if sp.get("round_id"):
+            out.append({"round_id": int(sp["round_id"]), "round": str(sp.get("round") or ""), "teams": teams, "groups": groups})
+    return out
 
 
 def ingest_footystats(db: Database, api_key: str, years_back: int = 5, full_sync: bool = False) -> int:
@@ -135,18 +152,20 @@ def ingest_footystats(db: Database, api_key: str, years_back: int = 5, full_sync
             latest_teams = _get(client, "league-teams", {"key": api_key, "season_id": latest_id})
             ltype = "International" if country == "International" and any("National Team" in str(t.get("name", "")) for t in latest_teams) else "Club"
             latest_year = next((str(s.get("year", "")) for s in seasons_raw if int(s["id"]) == latest_id), "")
+            stages = _fetch_stage_tables(client, api_key, latest_id) if not is_league else None
 
             row = db.fetch_one(
                 """
                 insert into public.leagues
-                  (id, footystats_name, country, type, division, format, is_league, name_en, latest_season_id, season_year, season_status)
-                values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                  (id, footystats_name, country, type, division, format, is_league, name_en, latest_season_id, season_year, season_status, stage_tables)
+                values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 on conflict (footystats_name) do update set
                   division = excluded.division, format = excluded.format, is_league = excluded.is_league,
-                  latest_season_id = excluded.latest_season_id, season_year = excluded.season_year, season_status = excluded.season_status
+                  latest_season_id = excluded.latest_season_id, season_year = excluded.season_year,
+                  season_status = excluded.season_status, stage_tables = coalesce(excluded.stage_tables, public.leagues.stage_tables)
                 returning id
                 """,
-                (latest_id, name, country, ltype, division, fmt, is_league, name, latest_id, latest_year, str(meta.get("status") or "In Progress")),
+                (latest_id, name, country, ltype, division, fmt, is_league, name, latest_id, latest_year, str(meta.get("status") or "In Progress"), stages),
             )
             db_league_id = int(row["id"])
 
@@ -188,10 +207,11 @@ def ingest_footystats(db: Database, api_key: str, years_back: int = 5, full_sync
                 db.executemany(
                     """
                     insert into public.matches
-                      (id, season_id, season_year, league_id, kickoff_at, status, home_team_id, away_team_id,
+                      (id, season_id, season_year, league_id, round_id, kickoff_at, status, home_team_id, away_team_id,
                        is_neutral, home_goals, away_goals, home_goal_timings, away_goal_timings, home_xg, away_xg)
-                    values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     on conflict (id) do update set
+                      round_id = coalesce(excluded.round_id, public.matches.round_id),
                       kickoff_at = excluded.kickoff_at, status = excluded.status, is_neutral = excluded.is_neutral,
                       home_goals = excluded.home_goals, away_goals = excluded.away_goals,
                       home_goal_timings = excluded.home_goal_timings, away_goal_timings = excluded.away_goal_timings,

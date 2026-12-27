@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from football.model.simulator import SimMatch, SimTeam, simulate_knockout_bracket, simulate_league
+from football.model.simulator import SimMatch, SimTeam, simulate_cup, simulate_knockout_bracket, simulate_league
 
 
 def test_league_simulation_probabilities_sum_to_one():
@@ -70,3 +70,20 @@ def test_knockout_bracket_probabilities():
     assert np.isclose(sum(r.get("winner", 0.0) for r in rounds.values()), 1.0, atol=1e-2)
     assert np.isclose(sum(r.get("final", 0.0) for r in rounds.values()), 2.0, atol=1e-2)
     assert rounds[1]["winner"] > rounds[2].get("winner", 0.0)
+
+
+def test_simulate_cup_swiss_and_groups():
+    # 24-team Swiss (UCL-style)
+    swiss_teams = [SimTeam(i, 0.5 - 0.04 * i, -0.4 + 0.03 * i) for i in range(1, 25)]
+    swiss_matches = [SimMatch(i, (i % 24) + 1) for i in range(1, 25)]
+    cols, outs = simulate_cup(swiss_teams, swiss_matches, [("League", [t.team_id for t in swiss_teams])], 0.3, 0.12, -0.05, n_sims=500, seed=3)
+    assert cols == ["playoff", "r16", "qf", "sf", "final", "winner"]
+    assert np.isclose(sum(o.rounds.get("winner", 0.0) for o in outs), 1.0, atol=2e-2)
+
+    # 4 groups of 4 (ACL2-style)
+    g_teams = [SimTeam(i, 0.4 - 0.05 * i, -0.3 + 0.04 * i) for i in range(1, 17)]
+    groups = [(f"G{g}", list(range(g * 4 + 1, g * 4 + 5))) for g in range(4)]
+    g_matches = [SimMatch(a, b) for _, tids in groups for a in tids for b in tids if a < b]
+    cols2, outs2 = simulate_cup(g_teams, g_matches, groups, 0.3, 0.12, -0.05, n_sims=500, seed=4)
+    assert cols2 == ["qf", "sf", "final", "winner"]
+    assert np.isclose(sum(o.rounds.get("winner", 0.0) for o in outs2), 1.0, atol=2e-2)

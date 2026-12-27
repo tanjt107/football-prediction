@@ -9,10 +9,10 @@ from football.ai.ops import ensure_simulation_configs, resolve_unmatched_entitie
 from football.config import get_settings
 from football.db import Database
 from football.ingest.footystats import ingest_footystats
-from football.ingest.hkjc import ingest_hkjc
-from football.runner import run_calibrate, run_simulate, run_solve, run_tune
+from football.ingest.hkjc import ingest_hkjc, sync_hkjc_history
+from football.runner import run_backfill_calibration, run_calibrate, run_simulate, run_solve, run_tune
 
-COMMANDS = ("ingest", "match", "solve", "simulate", "calibrate", "tune", "run-all")
+COMMANDS = ("ingest", "match", "solve", "simulate", "calibrate", "tune", "sync-hkjc-history", "backfill-calibration", "run-all")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -50,6 +50,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "tune":
             for t in types:
                 run_tune(db, t)
+        if args.command == "sync-hkjc-history":
+            sync_hkjc_history(db, s.hkjc_proxy_url)
+        if args.command == "backfill-calibration":
+            run_backfill_calibration(db)
     return 0
 
 

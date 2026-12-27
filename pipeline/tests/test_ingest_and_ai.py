@@ -41,6 +41,7 @@ def test_normalize_footystats_match():
     row = normalize_match(
         {
             "id": 99,
+            "roundID": 125877,
             "date_unix": 1798372800,
             "status": "complete",
             "homeID": 101,
@@ -58,8 +59,8 @@ def test_normalize_footystats_match():
         season_id=500,
         season_year="2026/2027",
     )
-    assert row[0] == 99 and row[8] is True and row[9] == 2 and row[10] == 1
-    assert row[11] == ["12", "85"] and row[13] == 1.85
+    assert row[0] == 99 and row[4] == 125877 and row[9] is True and row[10] == 2 and row[11] == 1
+    assert row[12] == ["12", "85"] and row[14] == 1.85
 
 
 def test_sim_config_dry_run_guardrail():
