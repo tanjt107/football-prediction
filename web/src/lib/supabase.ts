@@ -47,6 +47,7 @@ export type SimulationRow = {
   name_en: string;
   name_zh: string | null;
   transfermarkt_id: number | null;
+  rating_linear: number | null;
   expected_points: number;
   expected_gd: number;
   positions: Record<string, number>;
@@ -60,6 +61,8 @@ export type SimulationLeague = {
   display_order: number;
   position_count: number;
   round_columns: string[];
+  top_spots: number;
+  relegation_spots: number;
   updated_at: string;
   rows: SimulationRow[];
 };
@@ -135,25 +138,41 @@ export function getResults(from: string, to: string) {
 
 const EMPTY_GROUP = (avg_goal: number): RankingsGroup => ({ updated_at: null, avg_goal, home_adv: 0.14, rho: -0.05, rows: [] });
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function fetchAll<T = any>(build: (from: number, to: number) => any): Promise<T[]> {
+  const out: T[] = [];
+  for (let from = 0; from < 10_000; from += 1000) {
+    const { data } = await build(from, from + 999);
+    const batch = (data ?? []) as T[];
+    out.push(...batch);
+    if (batch.length < 1000) break;
+  }
+  return out;
+}
+
 async function fetchRankingsByType(sb: SupabaseClient, type: "Club" | "International"): Promise<RankingsGroup> {
   const fallback = EMPTY_GROUP(type === "Club" ? 0.3 : 0.25);
   const { data: run } = await sb
     .from("solver_runs").select("id, as_of, rho").eq("team_type", type).order("as_of", { ascending: false }).limit(1).maybeSingle();
   if (!run) return fallback;
 
-  const [{ data: ratings }, { data: teams }, { data: lgs }] = await Promise.all([
-    sb.from("team_ratings").select("solver_id, offence, defence, rating_linear, rank")
-      .eq("run_id", run.id).eq("team_type", type).not("rank", "is", null).order("rank").limit(1500),
-    sb.from("teams").select("id, solver_id, name_en, name_zh, country, transfermarkt_id, league:leagues(name_en, name_zh)")
-      .eq("type", type).eq("in_team_rating", true).limit(2500),
+  const [ratings, teams, { data: lgs }] = await Promise.all([
+    fetchAll((a, b) =>
+      sb.from("team_ratings").select("solver_id, offence, defence, rating_linear, rank")
+        .eq("run_id", run.id).eq("team_type", type).not("rank", "is", null).order("rank").range(a, b)
+    ),
+    fetchAll((a, b) =>
+      sb.from("teams").select("id, solver_id, name_en, name_zh, country, transfermarkt_id, league:leagues(name_en, name_zh)")
+        .eq("type", type).eq("in_team_rating", true).order("id").range(a, b)
+    ),
     sb.from("league_ratings").select("avg_goal, home_adv").eq("run_id", run.id),
   ]);
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const bySolver = new Map<string, any>();
-  for (const t of teams ?? []) if (!bySolver.has(t.solver_id) || t.league) bySolver.set(t.solver_id, t);
+  for (const t of teams) if (!bySolver.has(t.solver_id) || t.league) bySolver.set(t.solver_id, t);
 
-  const rows: RankingRow[] = (ratings ?? []).flatMap((r) => {
+  const rows: RankingRow[] = ratings.flatMap((r) => {
     const t = bySolver.get(r.solver_id);
     if (!t) return [];
     const lg = one<{ name_en: string; name_zh: string | null }>(t.league);
@@ -186,8 +205,9 @@ export async function getSimulations(): Promise<SimulationLeague[]> {
   if (!sb) return [];
   const { data: sims } = await sb
     .from("simulations")
-    .select("league_id, rows, round_columns, position_count, updated_at, league:leagues!inner(id, name_en, name_zh, season_status, display_order)")
-    .neq("league.season_status", "Completed");
+    .select("league_id, rows, round_columns, position_count, updated_at, league:leagues!inner(id, name_en, name_zh, season_status, is_league, display_order, sim_config)")
+    .neq("league.season_status", "Completed")
+    .eq("league.is_league", true);
   if (!sims?.length) return [];
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -197,7 +217,7 @@ export async function getSimulations(): Promise<SimulationLeague[]> {
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return (sims as any[]).map((s) => {
-    const lg = one<{ name_en: string; name_zh: string | null; display_order: number }>(s.league)!;
+    const lg = one<{ name_en: string; name_zh: string | null; display_order: number; sim_config?: { top_spots?: number; relegation_spots?: number } | null }>(s.league)!;
     return {
       league_id: s.league_id,
       name_en: lg.name_en,
@@ -205,14 +225,18 @@ export async function getSimulations(): Promise<SimulationLeague[]> {
       display_order: lg.display_order,
       position_count: s.position_count ?? 0,
       round_columns: s.round_columns ?? [],
+      top_spots: lg.sim_config?.top_spots ?? 4,
+      relegation_spots: lg.sim_config?.relegation_spots ?? 3,
       updated_at: s.updated_at,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       rows: (s.rows ?? []).map((r: any) => {
         const t = teamMap.get(r.team_id);
         return {
           team_id: r.team_id, name_en: t?.name_en ?? `#${r.team_id}`, name_zh: t?.name_zh ?? null,
-          transfermarkt_id: t?.transfermarkt_id ?? null, expected_points: r.expected_points ?? 0,
-          expected_gd: r.expected_gd ?? 0, positions: r.positions ?? {}, rounds: r.rounds ?? {},
+          transfermarkt_id: t?.transfermarkt_id ?? null, rating_linear: r.rating_linear ?? null,
+          expected_points: r.projected_points ?? r.expected_points ?? 0,
+          expected_gd: r.projected_gd ?? r.expected_gd ?? 0,
+          positions: r.positions ?? {}, rounds: r.rounds ?? {},
         };
       }),
     };

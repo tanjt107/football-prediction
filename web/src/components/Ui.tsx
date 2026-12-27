@@ -8,12 +8,15 @@ import type { TeamRef } from "@/lib/supabase";
 export function TeamLink({ team, size = 22, reverse = false, className = "" }: { team: TeamRef; size?: number; reverse?: boolean; className?: string }) {
   const { pickName } = useApp();
   return (
-    <Link href={`/teams/${team.id}`} className={`flex min-w-0 items-center gap-2 font-medium hover:underline ${reverse ? "flex-row-reverse text-right" : ""} ${className}`}>
+    <Link href={`/teams/${team.id}`} className={`flex min-w-0 items-center gap-2 font-medium hover:underline ${reverse ? "flex-row-reverse justify-start text-right" : "justify-start text-left"} ${className}`}>
       <Crest id={team.transfermarkt_id} name={team.name_en} size={size} />
       <span className="truncate">{pickName(team.name_en, team.name_zh)}</span>
     </Link>
   );
 }
+
+export const spiScore = (ratingLinear: number) => 100 / (1 + Math.exp(-ratingLinear));
+export const expGoalRate = (logVal: number, avgGoal = 0.3) => Math.exp(avgGoal + logVal);
 
 export const matchOutcome = (hg: number | null, ag: number | null): "H" | "D" | "A" | null =>
   hg == null || ag == null ? null : hg > ag ? "H" : hg < ag ? "A" : "D";

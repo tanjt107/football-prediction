@@ -161,8 +161,9 @@ def run_solve(db: Database, team_type: Literal["Club", "International"]) -> None
 
 
 def run_simulate(db: Database, n_sims: int = 10_000) -> None:
+    db.execute("delete from public.simulations where league_id in (select id from public.leagues where not is_league or season_status = 'Completed')")
     for lg in db.fetch_all(
-        "select id, footystats_name, type, division, latest_season_id, sim_config from public.leagues where is_simulate and season_status != 'Completed' and latest_season_id is not null"
+        "select id, footystats_name, type, division, latest_season_id, sim_config from public.leagues where is_simulate and is_league and season_status != 'Completed' and latest_season_id is not null"
     ):
         run = db.fetch_one("select id, rho from public.solver_runs where team_type = %s order by as_of desc limit 1", (lg["type"],))
         lr = run and db.fetch_one("select avg_goal, home_adv from public.league_ratings where run_id = %s and division = %s", (run["id"], lg["division"]))
@@ -171,7 +172,7 @@ def run_simulate(db: Database, n_sims: int = 10_000) -> None:
 
         t_rows = db.fetch_all(
             """
-            select distinct t.id, tr.offence, tr.defence from public.matches m
+            select distinct t.id, tr.offence, tr.defence, tr.rating_linear from public.matches m
             join public.teams t on t.id in (m.home_team_id, m.away_team_id)
             join public.team_ratings tr on tr.solver_id = t.solver_id and tr.team_type = t.type and tr.run_id = %s
             where m.season_id = %s
@@ -182,6 +183,7 @@ def run_simulate(db: Database, n_sims: int = 10_000) -> None:
         if not t_rows or not m_rows:
             continue
 
+        ratings_by_id = {int(r["id"]): float(r["rating_linear"]) for r in t_rows}
         sim_teams = [SimTeam(int(r["id"]), float(r["offence"]), float(r["defence"])) for r in t_rows]
         sim_matches = [SimMatch(int(m["home_team_id"]), int(m["away_team_id"]), m["home_goals"], m["away_goals"], bool(m["is_neutral"])) for m in m_rows]
         outs = simulate_league(sim_teams, sim_matches, float(lr["avg_goal"]), float(lr["home_adv"]), float(run["rho"]), n_sims=n_sims, split_size=(lg.get("sim_config") or {}).get("split_size"))
@@ -191,7 +193,7 @@ def run_simulate(db: Database, n_sims: int = 10_000) -> None:
             values (%s,%s,%s,%s,now())
             on conflict (league_id) do update set rows=excluded.rows, round_columns=excluded.round_columns, position_count=excluded.position_count, updated_at=now()
             """,
-            (int(lg["id"]), [o.__dict__ for o in outs], [], len(sim_teams)),
+            (int(lg["id"]), [{**o.__dict__, "rating_linear": ratings_by_id.get(o.team_id)} for o in outs], [], len(sim_teams)),
         )
         logging.info("Simulated %s (%d teams)", lg["footystats_name"], len(sim_teams))
 

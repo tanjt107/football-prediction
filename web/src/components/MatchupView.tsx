@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Crest, EmptyState, ProbBar, Tabs, heatBg } from "@/components/Ui";
+import { Crest, EmptyState, ProbBar, Tabs, heatBg, spiScore } from "@/components/Ui";
 import { expectedGoals, simulateMatchup } from "@/lib/dixonColes";
 import { useApp } from "@/lib/i18n";
 import type { RankingsData } from "@/lib/supabase";
@@ -9,21 +9,38 @@ import type { RankingsData } from "@/lib/supabase";
 export function MatchupView({ data }: { data: RankingsData }) {
   const { t, pickName } = useApp();
   const [teamType, setTeamType] = useState<"Club" | "International">("Club");
+  const [homeLeague, setHomeLeague] = useState("");
+  const [awayLeague, setAwayLeague] = useState("");
   const group = data[teamType];
-  const teams = group.rows;
-  const [homeId, setHomeId] = useState<number>(teams[0]?.team_id ?? 0);
-  const [awayId, setAwayId] = useState<number>(teams[1]?.team_id ?? 0);
+  const allTeams = group.rows;
+
+  const leagues = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const r of allTeams) {
+      const key = r.league_en ?? r.country;
+      if (!map.has(key)) map.set(key, r.league_en ? pickName(r.league_en, r.league_zh) : r.country);
+    }
+    return [...map.entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  }, [allTeams, pickName]);
+
+  const homeList = useMemo(() => (homeLeague ? allTeams.filter((r) => (r.league_en ?? r.country) === homeLeague) : allTeams), [allTeams, homeLeague]);
+  const awayList = useMemo(() => (awayLeague ? allTeams.filter((r) => (r.league_en ?? r.country) === awayLeague) : allTeams), [allTeams, awayLeague]);
+
+  const [homeId, setHomeId] = useState<number>(allTeams[0]?.team_id ?? 0);
+  const [awayId, setAwayId] = useState<number>(allTeams[1]?.team_id ?? 0);
   const [isNeutral, setIsNeutral] = useState(false);
 
   const onType = (next: "Club" | "International") => {
     setTeamType(next);
+    setHomeLeague("");
+    setAwayLeague("");
     const list = data[next].rows;
     setHomeId(list[0]?.team_id ?? 0);
     setAwayId(list[1]?.team_id ?? 0);
   };
 
-  const home = teams.find((x) => x.team_id === homeId) ?? teams[0];
-  const away = teams.find((x) => x.team_id === awayId) ?? teams[1];
+  const home = homeList.find((x) => x.team_id === homeId) ?? homeList[0];
+  const away = awayList.find((x) => x.team_id === awayId) ?? awayList[1] ?? awayList[0];
 
   const sim = useMemo(() => {
     if (!home || !away) return null;
@@ -33,14 +50,15 @@ export function MatchupView({ data }: { data: RankingsData }) {
 
   if (!home || !away || !sim) return <EmptyState />;
 
+  const sides = [
+    { label: t("home"), lg: homeLeague, setLg: setHomeLeague, list: homeList, val: home.team_id, set: setHomeId, team: home },
+    { label: t("away"), lg: awayLeague, setLg: setAwayLeague, list: awayList, val: away.team_id, set: setAwayId, team: away },
+  ];
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <Tabs
-          value={teamType}
-          onChange={onType}
-          options={[{ value: "Club", label: t("club") }, { value: "International", label: t("international") }]}
-        />
+        <Tabs value={teamType} onChange={onType} options={[{ value: "Club", label: t("club") }, { value: "International", label: t("international") }]} />
         <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
           <input type="checkbox" checked={isNeutral} onChange={(e) => setIsNeutral(e.target.checked)} />
           {t("neutral")}
@@ -48,18 +66,25 @@ export function MatchupView({ data }: { data: RankingsData }) {
       </div>
 
       <div className="card grid gap-4 p-5 md:grid-cols-2">
-        {([
-          { label: t("home"), val: home.team_id, set: setHomeId, team: home },
-          { label: t("away"), val: away.team_id, set: setAwayId, team: away },
-        ] as const).map((side) => (
-          <div key={side.label} className="space-y-2">
-            <label className="text-xs font-medium text-slate-500">{side.label}</label>
+        {sides.map((s) => (
+          <div key={s.label} className="space-y-2">
+            <label className="text-xs font-medium text-slate-500">{s.label}</label>
+            {teamType === "Club" ? (
+              <select
+                value={s.lg}
+                onChange={(e) => { s.setLg(e.target.value); }}
+                className="field w-full"
+              >
+                <option value="">{t("allLeagues")}</option>
+                {leagues.map(([k, lbl]) => <option key={k} value={k}>{lbl}</option>)}
+              </select>
+            ) : null}
             <div className="flex items-center gap-2.5">
-              <Crest id={side.team.transfermarkt_id} name={side.team.name_en} size={28} />
-              <select value={side.val} onChange={(e) => side.set(Number(e.target.value))} className="field flex-1 text-sm">
-                {teams.map((tm) => (
+              <Crest id={s.team.transfermarkt_id} name={s.team.name_en} size={28} />
+              <select value={s.val} onChange={(e) => s.set(Number(e.target.value))} className="field flex-1 text-sm">
+                {s.list.map((tm) => (
                   <option key={tm.team_id} value={tm.team_id}>
-                    #{tm.rank} {pickName(tm.name_en, tm.name_zh)}
+                    #{tm.rank} {pickName(tm.name_en, tm.name_zh)} ({spiScore(tm.rating_linear).toFixed(1)})
                   </option>
                 ))}
               </select>
@@ -70,18 +95,9 @@ export function MatchupView({ data }: { data: RankingsData }) {
 
       <div className="card space-y-4 p-5">
         <div className="grid grid-cols-3 gap-4 text-center tabular-nums">
-          <div>
-            <div className="text-xs text-slate-400">{t("expGoals")}</div>
-            <div className="text-xl font-bold">{sim.he.toFixed(2)} - {sim.ae.toFixed(2)}</div>
-          </div>
-          <div>
-            <div className="text-xs text-slate-400">{t("over25")}</div>
-            <div className="text-xl font-bold">{(sim.over25 * 100).toFixed(1)}%</div>
-          </div>
-          <div>
-            <div className="text-xs text-slate-400">{t("btts")}</div>
-            <div className="text-xl font-bold">{(sim.btts * 100).toFixed(1)}%</div>
-          </div>
+          <div><div className="text-xs text-slate-400">{t("expGoals")}</div><div className="text-xl font-bold">{sim.he.toFixed(2)} - {sim.ae.toFixed(2)}</div></div>
+          <div><div className="text-xs text-slate-400">{t("over25")}</div><div className="text-xl font-bold">{(sim.over25 * 100).toFixed(1)}%</div></div>
+          <div><div className="text-xs text-slate-400">{t("btts")}</div><div className="text-xl font-bold">{(sim.btts * 100).toFixed(1)}%</div></div>
         </div>
         <ProbBar h={sim.probHome} d={sim.probDraw} a={sim.probAway} />
       </div>
@@ -100,11 +116,7 @@ export function MatchupView({ data }: { data: RankingsData }) {
               {sim.grid.map((row, hg) => (
                 <tr key={hg} className="border-t border-slate-100 dark:border-slate-800/80">
                   <td className="p-2 text-left font-semibold text-slate-500">{hg}</td>
-                  {row.map((p, ag) => (
-                    <td key={ag} className={`p-2 ${heatBg(p * 4)}`}>
-                      {p >= 0.005 ? `${(p * 100).toFixed(1)}%` : "—"}
-                    </td>
-                  ))}
+                  {row.map((p, ag) => <td key={ag} className={`p-2 ${heatBg(p * 4)}`}>{p >= 0.005 ? `${(p * 100).toFixed(1)}%` : "—"}</td>)}
                 </tr>
               ))}
             </tbody>

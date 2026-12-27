@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from difflib import SequenceMatcher
 import logging
 from typing import Any
 
@@ -198,6 +199,30 @@ def sync_hkjc_team_names(db: Database, proxy_url: str = "") -> int:
     return len(updates)
 
 
+def _name_sim(a: str | None, b: str | None) -> float:
+    return SequenceMatcher(None, (a or "").lower().strip(), (b or "").lower().strip()).ratio()
+
+
+def match_hkjc_by_schedule(
+    hkjc_match: dict[str, Any],
+    candidates: list[dict[str, Any]],
+    known_hid: int | None,
+    known_aid: int | None,
+) -> dict[str, Any] | None:
+    best, best_score = None, 0.0
+    for c in candidates:
+        if abs((c["kickoff_at"] - hkjc_match["kickoff_at"]).total_seconds()) > 10_800:
+            continue
+        if known_hid and c["home_team_id"] == known_hid and _name_sim(hkjc_match["away_name_en"], c["away_en"]) >= 0.45:
+            return c
+        if known_aid and c["away_team_id"] == known_aid and _name_sim(hkjc_match["home_name_en"], c["home_en"]) >= 0.45:
+            return c
+        sh, sa = _name_sim(hkjc_match["home_name_en"], c["home_en"]), _name_sim(hkjc_match["away_name_en"], c["away_en"])
+        if sh >= 0.55 and sa >= 0.55 and sh + sa > best_score:
+            best, best_score = c, sh + sa
+    return best if best_score >= 1.25 else None
+
+
 def ingest_hkjc(db: Database, proxy_url: str = "") -> int:
     sync_hkjc_team_names(db, proxy_url)
     parsed = fetch_hkjc_matches(proxy_url)
@@ -207,26 +232,55 @@ def ingest_hkjc(db: Database, proxy_url: str = "") -> int:
     lg_map = {r["hkjc_id"]: int(r["id"]) for r in db.fetch_all("select id, hkjc_id from public.leagues where hkjc_id is not null")}
     tm_map = {r["hkjc_id"]: int(r["id"]) for r in db.fetch_all("select id, hkjc_id from public.teams where hkjc_id is not null")}
     window_matches = db.fetch_all(
-        "select id, home_team_id, away_team_id, kickoff_at from public.matches where kickoff_at between now() - interval '3 days' and now() + interval '14 days'"
+        """
+        select m.id, m.league_id, m.home_team_id, m.away_team_id, m.kickoff_at, ht.name_en as home_en, at.name_en as away_en
+        from public.matches m
+        join public.teams ht on ht.id = m.home_team_id
+        join public.teams at on at.id = m.away_team_id
+        where m.kickoff_at between now() - interval '3 days' and now() + interval '14 days'
+        """
     )
-    by_pair: dict[tuple[int, int], list[tuple[int, datetime]]] = {}
+    by_pair: dict[tuple[int, int], list[dict[str, Any]]] = {}
     for w in window_matches:
-        by_pair.setdefault((int(w["home_team_id"]), int(w["away_team_id"])), []).append((int(w["id"]), w["kickoff_at"]))
+        by_pair.setdefault((int(w["home_team_id"]), int(w["away_team_id"])), []).append(w)
 
-    rows = []
+    rows, team_links, league_links = [], [], []
     for m in parsed:
         hid, aid = tm_map.get(m["hkjc_home_id"]), tm_map.get(m["hkjc_away_id"])
-        match_id = next(
-            (mid for mid, ko in by_pair.get((hid, aid), ()) if abs((ko - m["kickoff_at"]).total_seconds()) < 172800),
+        lid = lg_map.get(m["hkjc_tournament_id"])
+        hit = next(
+            (w for w in by_pair.get((hid, aid), ()) if abs((w["kickoff_at"] - m["kickoff_at"]).total_seconds()) < 172800),
             None,
         ) if hid and aid else None
+
+        if not hit:
+            hit = match_hkjc_by_schedule(m, window_matches, hid, aid)
+            if hit:
+                if not hid and m["hkjc_home_id"]:
+                    hid = int(hit["home_team_id"])
+                    tm_map[m["hkjc_home_id"]] = hid
+                    team_links.append((m["hkjc_home_id"], m["home_name_zh"], hid))
+                if not aid and m["hkjc_away_id"]:
+                    aid = int(hit["away_team_id"])
+                    tm_map[m["hkjc_away_id"]] = aid
+                    team_links.append((m["hkjc_away_id"], m["away_name_zh"], aid))
+        if hit and not lid and m["hkjc_tournament_id"]:
+            lid = int(hit["league_id"])
+            lg_map[m["hkjc_tournament_id"]] = lid
+            league_links.append((m["hkjc_tournament_id"], m["tournament_name_zh"], lid))
+
         rows.append((
-            m["hkjc_match_id"], match_id, lg_map.get(m["hkjc_tournament_id"]), hid, aid, m["kickoff_at"],
+            m["hkjc_match_id"], int(hit["id"]) if hit else None, lid, hid, aid, m["kickoff_at"],
             m["hkjc_tournament_id"], m["tournament_name_en"], m["tournament_name_zh"],
             m["hkjc_home_id"], m["home_name_en"], m["home_name_zh"],
             m["hkjc_away_id"], m["away_name_en"], m["away_name_zh"],
             m["is_neutral"], m["had_h"], m["had_d"], m["had_a"], m["hdc_line"], m["hdc_h"], m["hdc_a"],
         ))
+
+    if team_links:
+        db.executemany("update public.teams set hkjc_id = coalesce(hkjc_id, %s), name_zh = coalesce(%s, name_zh) where id = %s", team_links)
+    if league_links:
+        db.executemany("update public.leagues set hkjc_id = coalesce(hkjc_id, %s), name_zh = coalesce(%s, name_zh) where id = %s", league_links)
 
     count = db.executemany(
         """

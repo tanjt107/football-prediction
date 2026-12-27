@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from football.ai.ops import SimConfigSpec, validate_sim_config_dry_run
 from football.ingest.footystats import normalize_match, select_seasons_to_sync
-from football.ingest.hkjc import parse_hkjc_match
+from football.ingest.hkjc import match_hkjc_by_schedule, parse_hkjc_match
 
 
 def test_parse_hkjc_match_had_hdc_and_neutral():
@@ -84,3 +86,10 @@ def test_select_seasons_to_sync():
 
     _, done = select_seasons_to_sync(seasons, known_seasons={2, 3, 4}, stale_seasons=set(), min_year=2021, is_active_latest=False, full_sync=True)
     assert done == []
+
+
+def test_match_hkjc_by_schedule():
+    ko = datetime(2026, 12, 27, 15, 0, tzinfo=timezone.utc)
+    cands = [{"id": 77, "league_id": 10, "home_team_id": 1, "away_team_id": 2, "kickoff_at": ko, "home_en": "Arsenal FC", "away_en": "Liverpool FC"}]
+    hit = match_hkjc_by_schedule({"kickoff_at": ko, "home_name_en": "Arsenal", "away_name_en": "Liverpool"}, cands, None, None)
+    assert hit is not None and hit["id"] == 77

@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { Crest, EmptyState, Tabs, formatTime } from "@/components/Ui";
+import { Crest, EmptyState, Tabs, expGoalRate, formatTime, spiScore } from "@/components/Ui";
 import { useApp } from "@/lib/i18n";
 import type { RankingsData } from "@/lib/supabase";
 
@@ -67,9 +67,9 @@ export function RankingsView({ data }: { data: RankingsData }) {
                     </Link>
                   </td>
                   <td className="px-4 py-2.5 text-xs text-slate-500">{r.league_en ? pickName(r.league_en, r.league_zh) : r.country}</td>
-                  <td className="px-4 py-2.5 text-right text-emerald-600 dark:text-emerald-400">{r.offence.toFixed(2)}</td>
-                  <td className="px-4 py-2.5 text-right text-sky-600 dark:text-sky-400">{r.defence.toFixed(2)}</td>
-                  <td className="px-4 py-2.5 text-right font-semibold">{r.rating_linear.toFixed(1)}</td>
+                  <td className="px-4 py-2.5 text-right text-emerald-600 dark:text-emerald-400">{expGoalRate(r.offence, current.avg_goal).toFixed(2)}</td>
+                  <td className="px-4 py-2.5 text-right text-sky-600 dark:text-sky-400">{expGoalRate(r.defence, current.avg_goal).toFixed(2)}</td>
+                  <td className="px-4 py-2.5 text-right font-semibold">{spiScore(r.rating_linear).toFixed(1)}</td>
                 </tr>
               ))}
             </tbody>

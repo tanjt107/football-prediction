@@ -1,6 +1,6 @@
 "use client";
 
-import { Crest, ProbBar, TeamLink, formatTime, matchOutcome } from "@/components/Ui";
+import { Crest, ProbBar, TeamLink, expGoalRate, formatTime, matchOutcome, spiScore } from "@/components/Ui";
 import { useApp } from "@/lib/i18n";
 import type { MatchItem, TeamDetailData } from "@/lib/supabase";
 
@@ -33,7 +33,7 @@ function MatchRows({ items, showScore }: { items: MatchItem[]; showScore: boolea
           <div key={m.id} className="grid grid-cols-1 items-center gap-3 px-4 py-2.5 md:grid-cols-[90px_1fr_160px]">
             <span className="text-xs tabular-nums text-slate-500">{formatTime(m.kickoff_at)}</span>
             <div className="flex items-center gap-2 text-sm">
-              <TeamLink team={m.home} size={18} reverse className="flex-1 justify-end" />
+              <TeamLink team={m.home} size={18} reverse className="flex-1" />
               <span className="w-12 text-center font-semibold tabular-nums">
                 {outcome ? `${m.home_goals} - ${m.away_goals}` : "vs"}
               </span>
@@ -66,9 +66,9 @@ export function TeamDetailView({ data }: { data: TeamDetailData }) {
         {latest ? (
           <div className="flex gap-6 text-right tabular-nums">
             <div><div className="text-[11px] text-slate-400">{t("rank")}</div><div className="text-lg font-bold">#{latest.rank ?? "—"}</div></div>
-            <div><div className="text-[11px] text-slate-400">{t("offence")}</div><div className="text-lg font-semibold text-emerald-500">{latest.offence.toFixed(2)}</div></div>
-            <div><div className="text-[11px] text-slate-400">{t("defence")}</div><div className="text-lg font-semibold text-sky-500">{latest.defence.toFixed(2)}</div></div>
-            <div><div className="text-[11px] text-slate-400">{t("rating")}</div><div className="text-lg font-bold">{latest.rating_linear.toFixed(1)}</div></div>
+            <div><div className="text-[11px] text-slate-400">{t("offence")}</div><div className="text-lg font-semibold text-emerald-500">{expGoalRate(latest.offence).toFixed(2)}</div></div>
+            <div><div className="text-[11px] text-slate-400">{t("defence")}</div><div className="text-lg font-semibold text-sky-500">{expGoalRate(latest.defence).toFixed(2)}</div></div>
+            <div><div className="text-[11px] text-slate-400">{t("rating")}</div><div className="text-lg font-bold">{spiScore(latest.rating_linear).toFixed(1)}</div></div>
           </div>
         ) : null}
       </div>
@@ -76,7 +76,7 @@ export function TeamDetailView({ data }: { data: TeamDetailData }) {
       {data.history.length >= 2 ? (
         <section className="card p-4">
           <h2 className="mb-2 text-sm font-semibold">{t("ratingHistory")}</h2>
-          <Sparkline points={data.history.map((h) => ({ date: h.date, value: h.rating_linear }))} />
+          <Sparkline points={data.history.map((h) => ({ date: h.date, value: spiScore(h.rating_linear) }))} />
         </section>
       ) : null}
 

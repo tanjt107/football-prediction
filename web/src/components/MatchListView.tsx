@@ -64,17 +64,24 @@ export function MatchListView({
             <h2 className="text-sm font-semibold">{pickName(league.name_en, league.name_zh)}</h2>
             <span className="text-xs text-slate-400">{items.length}</span>
           </div>
+          <div className="hidden grid-cols-[88px_1fr_108px_176px_142px] gap-3 border-b border-slate-100 px-4 py-1.5 text-[11px] font-medium text-slate-400 dark:border-slate-800/80 md:grid">
+            <span></span>
+            <span className="text-center">{t("matches")}</span>
+            <span className="text-center">{t("expGoals")}</span>
+            <span className="text-center">{t("winProb")}</span>
+            <span className="text-right">{t("hkjcOdds")}</span>
+          </div>
           <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
             {items.map((m) => {
               const outcome = mode === "results" ? matchOutcome(m.home_goals, m.away_goals) : null;
               return (
-                <div key={m.id} className="grid grid-cols-1 items-center gap-3 px-4 py-3 md:grid-cols-[90px_1fr_110px_180px_120px]">
+                <div key={m.id} className="grid grid-cols-1 items-center gap-3 px-4 py-3 md:grid-cols-[88px_1fr_108px_176px_142px]">
                   <div className="flex items-center gap-1.5 text-xs tabular-nums text-slate-500">
                     <span>{formatTime(m.kickoff_at)}</span>
                     {m.is_neutral ? <span className="rounded bg-slate-200 px-1 text-[10px] dark:bg-slate-800">N</span> : null}
                   </div>
                   <div className="flex items-center gap-3">
-                    <TeamLink team={m.home} reverse className="flex-1 justify-end text-sm" />
+                    <TeamLink team={m.home} reverse className="flex-1 text-sm" />
                     {outcome ? (
                       <span className="shrink-0 rounded-md bg-slate-900 px-2.5 py-0.5 text-sm font-bold tabular-nums text-white dark:bg-slate-100 dark:text-slate-950">
                         {m.home_goals} - {m.away_goals}
@@ -82,14 +89,14 @@ export function MatchListView({
                     ) : <span className="shrink-0 text-xs text-slate-400">vs</span>}
                     <TeamLink team={m.away} className="flex-1 text-sm" />
                   </div>
-                  <div className="text-center text-xs tabular-nums text-slate-500">
+                  <div className="text-center text-sm font-semibold tabular-nums text-slate-800 dark:text-slate-100">
                     {m.pred ? `${m.pred.home_exp.toFixed(2)} - ${m.pred.away_exp.toFixed(2)}` : "—"}
                   </div>
                   <ProbBar h={m.pred?.prob_home ?? null} d={m.pred?.prob_draw ?? null} a={m.pred?.prob_away ?? null} highlight={outcome} />
-                  <div className="text-right text-[11px] tabular-nums text-slate-500">
+                  <div className="text-right text-xs font-medium tabular-nums text-slate-700 dark:text-slate-200">
                     {m.odds?.had_h && m.odds.had_d && m.odds.had_a
                       ? `${m.odds.had_h.toFixed(2)} / ${m.odds.had_d.toFixed(2)} / ${m.odds.had_a.toFixed(2)}`
-                      : "—"}
+                      : <span className="text-slate-400">—</span>}
                   </div>
                 </div>
               );
