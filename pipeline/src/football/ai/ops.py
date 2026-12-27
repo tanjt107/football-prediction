@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
 from pydantic import BaseModel, Field
@@ -20,10 +20,6 @@ class TeamEnrichment(BaseModel):
     transfermarkt_id: int | None = None
 
 
-class TeamEnrichmentBatch(BaseModel):
-    items: list[TeamEnrichment]
-
-
 class LeagueEnrichment(BaseModel):
     league_id: int
     name_zh: str | None = None
@@ -31,10 +27,6 @@ class LeagueEnrichment(BaseModel):
     transfermarkt_id: str | None = None
     display_order: int = 50
     is_simulate: bool = False
-
-
-class LeagueEnrichmentBatch(BaseModel):
-    items: list[LeagueEnrichment]
 
 
 class SimConfigSpec(BaseModel):
@@ -50,6 +42,14 @@ class SimConfigItem(SimConfigSpec):
     league_id: int
 
 
+class TeamEnrichmentBatch(BaseModel):
+    items: list[TeamEnrichment]
+
+
+class LeagueEnrichmentBatch(BaseModel):
+    items: list[LeagueEnrichment]
+
+
 class SimConfigBatch(BaseModel):
     items: list[SimConfigItem]
 
@@ -59,8 +59,8 @@ def validate_sim_config_dry_run(spec: SimConfigSpec) -> bool:
     matches = [SimMatch(a.team_id, b.team_id) for a in teams for b in teams if a.team_id != b.team_id]
     try:
         if spec.kind == "knockout":
-            rounds = spec.round_names or ["semi_finals", "final"]
-            out = simulate_knockout_bracket(teams, [(1, 2), (3, 4)], rounds[-2:], 0.3, 0.12, -0.05, set(spec.two_legs_rounds), n_sims=50, seed=1)
+            rounds = (spec.round_names or ["semi_finals", "final"])[-2:]
+            out = simulate_knockout_bracket(teams, [(1, 2), (3, 4)], rounds, 0.3, 0.12, -0.05, set(spec.two_legs_rounds), n_sims=50, seed=1)
             return abs(sum(r.get("winner", 0.0) for r in out.values()) - 1.0) < 0.05
         split = spec.split_size if spec.kind == "split" and spec.split_size and 0 < spec.split_size < 4 else None
         out_l = simulate_league(teams, matches, 0.3, 0.12, -0.05, n_sims=50, seed=1, split_size=split)
@@ -70,38 +70,35 @@ def validate_sim_config_dry_run(spec: SimConfigSpec) -> bool:
         return False
 
 
-def _wikidata_info(client: httpx.Client, name: str, is_league: bool, state: dict[str, bool]) -> tuple[str | None, str | None]:
+def _wd_get(client: httpx.Client, params: dict[str, Any], state: dict[str, bool]) -> dict[str, Any] | None:
     if state["throttled"]:
-        return None, None
+        return None
+    time.sleep(0.35)
+    res = client.get("https://www.wikidata.org/w/api.php", params={**params, "format": "json"})
+    if res.status_code == 429:
+        state["throttled"] = True
+        return None
+    return res.json()
+
+
+def _wikidata_info(client: httpx.Client, name: str, is_league: bool, state: dict[str, bool]) -> tuple[str | None, str | None]:
     prop = "P7441" if is_league else "P7223"
     try:
-        time.sleep(0.35)
-        r1 = client.get("https://www.wikidata.org/w/api.php", params={"action": "wbsearchentities", "search": name, "language": "en", "format": "json", "limit": 3})
-        if r1.status_code == 429:
-            state["throttled"] = True
-            return None, None
-        qids = [h["id"] for h in (r1.json().get("search") or [])]
-        if not qids:
-            return None, None
-        time.sleep(0.35)
-        r2 = client.get("https://www.wikidata.org/w/api.php", params={"action": "wbgetentities", "ids": "|".join(qids), "props": "claims|labels", "languages": "zh-hk|zh-hant|zh-tw", "format": "json"})
-        if r2.status_code == 429:
-            state["throttled"] = True
-            return None, None
-        entities = r2.json().get("entities", {})
+        r1 = _wd_get(client, {"action": "wbsearchentities", "search": name, "language": "en", "limit": 3}, state)
+        qids = [h["id"] for h in ((r1 or {}).get("search") or [])]
+        r2 = _wd_get(client, {"action": "wbgetentities", "ids": "|".join(qids), "props": "claims|labels", "languages": "zh-hk|zh-hant|zh-tw"}, state) if qids else None
         for qid in qids:
-            ent = entities.get(qid) or {}
+            ent = ((r2 or {}).get("entities") or {}).get(qid) or {}
             claims = ent.get("claims", {}).get(prop) or []
             if claims and (val := claims[0].get("mainsnak", {}).get("datavalue", {}).get("value")):
                 labels = ent.get("labels", {})
-                zh = next((labels[k]["value"] for k in ("zh-hk", "zh-hant", "zh-tw") if k in labels), None)
-                return str(val), zh
+                return str(val), next((labels[k]["value"] for k in ("zh-hk", "zh-hant", "zh-tw") if k in labels), None)
     except Exception:
         return None, None
     return None, None
 
 
-def _sync_league_names_from_hkjc(db: Database) -> None:
+def resolve_unmatched_entities(db: Database, llm: LLMClient, batch_size: int = 25, max_batches: int = 5) -> None:
     db.execute(
         """
         update public.leagues l set name_zh = o.tournament_name_zh
@@ -109,10 +106,6 @@ def _sync_league_names_from_hkjc(db: Database) -> None:
         where l.hkjc_id = o.hkjc_tournament_id and (l.name_zh is null or l.name_zh <> o.tournament_name_zh)
         """
     )
-
-
-def resolve_unmatched_entities(db: Database, llm: LLMClient, batch_size: int = 25, max_batches: int = 5) -> None:
-    _sync_league_names_from_hkjc(db)
     state = {"throttled": False}
     headers = {"User-Agent": "FootballAnalysisBot/3.0 (https://github.com/football-prediction; contact@football-analysis)"}
     with httpx.Client(headers=headers, timeout=8.0) as wd:
@@ -124,10 +117,7 @@ def resolve_unmatched_entities(db: Database, llm: LLMClient, batch_size: int = 2
             )
             if not leagues:
                 break
-            items = []
-            for lg in leagues:
-                tm_id, wd_zh = (None, None) if lg["transfermarkt_id"] and lg["name_zh"] else _wikidata_info(wd, lg["footystats_name"], True, state)
-                items.append({**lg, "wikidata_tm_id": tm_id, "wikidata_zh": wd_zh})
+            items = [{**lg, **dict(zip(("wikidata_tm_id", "wikidata_zh"), (None, None) if lg["transfermarkt_id"] and lg["name_zh"] else _wikidata_info(wd, lg["footystats_name"], True, state)))} for lg in leagues]
             try:
                 res = llm.complete_json(
                     "Map competitions to HK Traditional Chinese names (always provide name_zh; prefer hkjc_tournaments or existing name_zh, fallback wikidata_zh or HK translation), HKJC code, Transfermarkt slug ID, display_order (1=HKPL, 10-20=top leagues, 50=other), and is_simulate (preserve existing true). Only use null for hkjc_id/transfermarkt_id if uncertain.",
@@ -143,19 +133,14 @@ def resolve_unmatched_entities(db: Database, llm: LLMClient, batch_size: int = 2
                 break
 
         hkjc_tms = db.fetch_all(
-            """
-            select distinct hkjc_home_id as hkjc_id, home_name_en as name_en, home_name_zh as name_zh from public.hkjc_odds where home_team_id is null and hkjc_home_id is not null
-            union
-            select distinct hkjc_away_id, away_name_en, away_name_zh from public.hkjc_odds where away_team_id is null and hkjc_away_id is not null
-            limit 80
-            """
+            "select distinct hkjc_home_id as hkjc_id, home_name_en as name_en, home_name_zh as name_zh from public.hkjc_odds where home_team_id is null and hkjc_home_id is not null "
+            "union select distinct hkjc_away_id, away_name_en, away_name_zh from public.hkjc_odds where away_team_id is null and hkjc_away_id is not null limit 80"
         )
         for _ in range(max_batches):
             teams = db.fetch_all(
                 """
                 select t.id, t.name_en, t.country, t.type, t.hkjc_id, t.transfermarkt_id, t.name_zh
-                from public.teams t
-                left join public.leagues l on l.id = t.league_id
+                from public.teams t left join public.leagues l on l.id = t.league_id
                 where t.ai_verified_at is null and (t.name_zh is null or t.transfermarkt_id is null)
                 order by exists (select 1 from public.matches m where m.status = 'incomplete' and t.id in (m.home_team_id, m.away_team_id)) desc,
                          coalesce(l.display_order, 99) asc, t.id asc
@@ -165,10 +150,7 @@ def resolve_unmatched_entities(db: Database, llm: LLMClient, batch_size: int = 2
             )
             if not teams:
                 break
-            items = []
-            for t in teams:
-                tm_id, wd_zh = (None, None) if t["transfermarkt_id"] else _wikidata_info(wd, t["name_en"], False, state)
-                items.append({**t, "wikidata_tm_id": tm_id, "wikidata_zh": wd_zh})
+            items = [{**t, **dict(zip(("wikidata_tm_id", "wikidata_zh"), (None, None) if t["transfermarkt_id"] else _wikidata_info(wd, t["name_en"], False, state)))} for t in teams]
             try:
                 res = llm.complete_json(
                     "Map teams to HK Traditional Chinese names (always provide name_zh; prefer hkjc_teams or existing name_zh, fallback wikidata_zh or HK transliteration), HKJC IDs, and numeric Transfermarkt IDs. Only use null for hkjc_id/transfermarkt_id if uncertain.",

@@ -275,52 +275,63 @@ def match_hkjc_by_schedule(
     return best if best_score >= 1.25 else None
 
 
+def _load_match_window(db: Database, start_dt: datetime, end_dt: datetime) -> list[dict[str, Any]]:
+    return db.fetch_all(
+        """
+        select m.id, m.league_id, m.home_team_id, m.away_team_id, m.kickoff_at, ht.name_en as home_en, at.name_en as away_en
+        from public.matches m
+        join public.teams ht on ht.id = m.home_team_id
+        join public.teams at on at.id = m.away_team_id
+        where m.kickoff_at between %s and %s
+        """,
+        (start_dt, end_dt),
+    )
+
+
+def _apply_links(db: Database, tm_updates: dict[int, tuple[str, str | None]], lg_updates: dict[int, tuple[str, str | None]]) -> None:
+    if tm_updates:
+        db.executemany(
+            "update public.teams set hkjc_id = %s, name_zh = coalesce(%s, name_zh) where id = %s",
+            [(hid, zh, tid) for tid, (hid, zh) in tm_updates.items()],
+        )
+    if lg_updates:
+        db.executemany(
+            "update public.leagues set hkjc_id = %s, name_zh = coalesce(%s, name_zh) where id = %s",
+            [(code, zh, lid) for lid, (code, zh) in lg_updates.items()],
+        )
+
+
 def ingest_hkjc(db: Database, proxy_url: str = "") -> int:
     sync_hkjc_team_names(db, proxy_url)
     parsed = fetch_hkjc_matches(proxy_url)
     if not parsed:
         return 0
 
+    now = datetime.now(timezone.utc)
     lg_map = {r["hkjc_id"]: int(r["id"]) for r in db.fetch_all("select id, hkjc_id from public.leagues where hkjc_id is not null")}
     tm_map = {r["hkjc_id"]: int(r["id"]) for r in db.fetch_all("select id, hkjc_id from public.teams where hkjc_id is not null")}
-    window_matches = db.fetch_all(
-        """
-        select m.id, m.league_id, m.home_team_id, m.away_team_id, m.kickoff_at, ht.name_en as home_en, at.name_en as away_en
-        from public.matches m
-        join public.teams ht on ht.id = m.home_team_id
-        join public.teams at on at.id = m.away_team_id
-        where m.kickoff_at between now() - interval '3 days' and now() + interval '14 days'
-        """
-    )
+    window_matches = _load_match_window(db, now - timedelta(days=3), now + timedelta(days=14))
     by_pair: dict[tuple[int, int], list[dict[str, Any]]] = {}
     for w in window_matches:
         by_pair.setdefault((int(w["home_team_id"]), int(w["away_team_id"])), []).append(w)
 
-    rows, team_links, league_links = [], [], []
+    rows, tm_updates, lg_updates = [], {}, {}
     for m in parsed:
-        hid, aid = tm_map.get(m["hkjc_home_id"]), tm_map.get(m["hkjc_away_id"])
-        lid = lg_map.get(m["hkjc_tournament_id"])
-        hit = next(
-            (w for w in by_pair.get((hid, aid), ()) if abs((w["kickoff_at"] - m["kickoff_at"]).total_seconds()) < 172800),
-            None,
-        ) if hid and aid else None
-
-        if not hit:
-            hit = match_hkjc_by_schedule(m, window_matches, hid, aid)
-            if hit:
-                if not hid and m["hkjc_home_id"]:
-                    hid = int(hit["home_team_id"])
-                    tm_map[m["hkjc_home_id"]] = hid
-                    team_links.append((m["hkjc_home_id"], m["home_name_zh"], hid))
-                if not aid and m["hkjc_away_id"]:
-                    aid = int(hit["away_team_id"])
-                    tm_map[m["hkjc_away_id"]] = aid
-                    team_links.append((m["hkjc_away_id"], m["away_name_zh"], aid))
+        hid, aid, lid = tm_map.get(m["hkjc_home_id"]), tm_map.get(m["hkjc_away_id"]), lg_map.get(m["hkjc_tournament_id"])
+        hit = next((w for w in by_pair.get((hid, aid), ()) if abs((w["kickoff_at"] - m["kickoff_at"]).total_seconds()) < 172800), None) if hid and aid else None
+        if not hit and (hit := match_hkjc_by_schedule(m, window_matches, hid, aid)):
+            if not hid and m["hkjc_home_id"]:
+                hid = int(hit["home_team_id"])
+                tm_map[m["hkjc_home_id"]] = hid
+                tm_updates[hid] = (m["hkjc_home_id"], m["home_name_zh"])
+            if not aid and m["hkjc_away_id"]:
+                aid = int(hit["away_team_id"])
+                tm_map[m["hkjc_away_id"]] = aid
+                tm_updates[aid] = (m["hkjc_away_id"], m["away_name_zh"])
         if hit and not lid and m["hkjc_tournament_id"]:
             lid = int(hit["league_id"])
             lg_map[m["hkjc_tournament_id"]] = lid
-            league_links.append((m["hkjc_tournament_id"], m["tournament_name_zh"], lid))
-
+            lg_updates[lid] = (m["hkjc_tournament_id"], m["tournament_name_zh"])
         rows.append((
             m["hkjc_match_id"], int(hit["id"]) if hit else None, lid, hid, aid, m["kickoff_at"],
             m["hkjc_tournament_id"], m["tournament_name_en"], m["tournament_name_zh"],
@@ -329,11 +340,7 @@ def ingest_hkjc(db: Database, proxy_url: str = "") -> int:
             m["is_neutral"], m["had_h"], m["had_d"], m["had_a"], m["hdc_line"], m["hdc_h"], m["hdc_a"],
         ))
 
-    if team_links:
-        db.executemany("update public.teams set hkjc_id = coalesce(hkjc_id, %s), name_zh = coalesce(%s, name_zh) where id = %s", team_links)
-    if league_links:
-        db.executemany("update public.leagues set hkjc_id = coalesce(hkjc_id, %s), name_zh = coalesce(%s, name_zh) where id = %s", league_links)
-
+    _apply_links(db, tm_updates, lg_updates)
     count = db.executemany(
         """
         insert into public.hkjc_odds
@@ -360,27 +367,11 @@ def sync_hkjc_history(db: Database, proxy_url: str = "", days: int = 365) -> tup
     sync_hkjc_team_names(db, proxy_url)
     end_dt = datetime.now(timezone.utc)
     start_dt = end_dt - timedelta(days=days)
-
-    fs_matches = db.fetch_all(
-        """
-        select m.id, m.league_id, m.home_team_id, m.away_team_id, m.kickoff_at, ht.name_en as home_en, at.name_en as away_en
-        from public.matches m
-        join public.teams ht on ht.id = m.home_team_id
-        join public.teams at on at.id = m.away_team_id
-        where m.kickoff_at between %s and %s
-        """,
-        (start_dt - timedelta(days=2), end_dt + timedelta(days=2)),
-    )
     by_day: dict[str, list[dict[str, Any]]] = {}
-    for w in fs_matches:
-        dkey = w["kickoff_at"].strftime("%Y-%m-%d")
-        by_day.setdefault(dkey, []).append(w)
+    for w in _load_match_window(db, start_dt - timedelta(days=2), end_dt + timedelta(days=2)):
+        by_day.setdefault(w["kickoff_at"].strftime("%Y-%m-%d"), []).append(w)
 
-    url = proxy_url.strip() or HKJC_URL
-    tm_updates: dict[int, tuple[str, str | None]] = {}
-    lg_updates: dict[int, tuple[str, str | None]] = {}
-    matched_count = 0
-
+    url, tm_updates, lg_updates, matched = proxy_url.strip() or HKJC_URL, {}, {}, 0
     with httpx.Client(headers={"content-type": "application/json"}, timeout=15.0) as client:
         cursor = end_dt - timedelta(days=1)
         while cursor > start_dt:
@@ -388,12 +379,9 @@ def sync_hkjc_history(db: Database, proxy_url: str = "", days: int = 365) -> tup
             s_str, e_str = win_start.strftime("%Y-%m-%d"), cursor.strftime("%Y-%m-%d")
             page, fetched, total = 1, 0, None
             while total is None or fetched < total:
-                res = client.post(url, json={
-                    "query": _RESULTS_QUERY,
-                    "variables": {"startDate": s_str, "endDate": e_str, "startIndex": (page - 1) * 20 + 1, "endIndex": page * 20},
-                })
+                res = client.post(url, json={"query": _RESULTS_QUERY, "variables": {"startDate": s_str, "endDate": e_str, "startIndex": (page - 1) * 20 + 1, "endIndex": page * 20}})
                 res.raise_for_status()
-                data = (res.json().get("data") or {})
+                data = res.json().get("data") or {}
                 total = int((data.get("matchNumByDate") or {}).get("total") or 0)
                 batch = data.get("matches") or []
                 if not batch:
@@ -402,39 +390,19 @@ def sync_hkjc_history(db: Database, proxy_url: str = "", days: int = 365) -> tup
                 for raw in batch:
                     ko = datetime.fromisoformat(str(raw["kickOffTime"]))
                     trn, ht, at = raw.get("tournament") or {}, raw.get("homeTeam") or {}, raw.get("awayTeam") or {}
-                    hk = {
-                        "kickoff_at": ko,
-                        "home_name_en": ht.get("name_en"),
-                        "away_name_en": at.get("name_en"),
-                    }
-                    cands = [
-                        w
-                        for delta in (-1, 0, 1)
-                        for w in by_day.get((ko.astimezone(timezone.utc) + timedelta(days=delta)).strftime("%Y-%m-%d"), ())
-                    ]
-                    hit = match_hkjc_by_schedule(hk, cands, None, None)
-                    if not hit:
-                        continue
-                    matched_count += 1
-                    if ht.get("id"):
-                        tm_updates[int(hit["home_team_id"])] = (str(ht["id"]), ht.get("name_ch"))
-                    if at.get("id"):
-                        tm_updates[int(hit["away_team_id"])] = (str(at["id"]), at.get("name_ch"))
-                    if trn.get("code"):
-                        lg_updates[int(hit["league_id"])] = (str(trn["code"]), trn.get("name_ch"))
+                    cands = [w for d in (-1, 0, 1) for w in by_day.get((ko.astimezone(timezone.utc) + timedelta(days=d)).strftime("%Y-%m-%d"), ())]
+                    if hit := match_hkjc_by_schedule({"kickoff_at": ko, "home_name_en": ht.get("name_en"), "away_name_en": at.get("name_en")}, cands, None, None):
+                        matched += 1
+                        if ht.get("id"):
+                            tm_updates[int(hit["home_team_id"])] = (str(ht["id"]), ht.get("name_ch"))
+                        if at.get("id"):
+                            tm_updates[int(hit["away_team_id"])] = (str(at["id"]), at.get("name_ch"))
+                        if trn.get("code"):
+                            lg_updates[int(hit["league_id"])] = (str(trn["code"]), trn.get("name_ch"))
                 page += 1
-            logging.info("HKJC history %s..%s: %d fetched, %d matched so far", s_str, e_str, fetched, matched_count)
+            logging.info("HKJC history %s..%s: %d fetched, %d matched", s_str, e_str, fetched, matched)
             cursor = win_start - timedelta(days=1)
 
-    if tm_updates:
-        db.executemany(
-            "update public.teams set hkjc_id = %s, name_zh = coalesce(%s, name_zh) where id = %s",
-            [(hid, zh, tid) for tid, (hid, zh) in tm_updates.items()],
-        )
-    if lg_updates:
-        db.executemany(
-            "update public.leagues set hkjc_id = %s, name_zh = coalesce(%s, name_zh) where id = %s",
-            [(code, zh, lid) for lid, (code, zh) in lg_updates.items()],
-        )
-    logging.info("HKJC history sync complete: %d matches paired -> %d teams, %d leagues updated", matched_count, len(tm_updates), len(lg_updates))
+    _apply_links(db, tm_updates, lg_updates)
+    logging.info("HKJC history sync: %d matches -> %d teams, %d leagues", matched, len(tm_updates), len(lg_updates))
     return len(tm_updates), len(lg_updates)

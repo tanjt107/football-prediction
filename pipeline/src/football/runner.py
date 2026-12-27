@@ -215,22 +215,12 @@ def run_simulate(db: Database, n_sims: int = 10_000) -> None:
         logging.info("Simulated %s (%d teams, cup=%s)", lg["footystats_name"], len(outs), not lg["is_league"])
 
 
-def run_calibrate(db: Database) -> None:
+def _save_calibration(db: Database, samples: list[tuple[datetime, list[float], int]], now: datetime) -> None:
     for period, days in (("90d", 90), ("365d", 365), ("all", 3650)):
-        rows = db.fetch_all(
-            """
-            select p.prob_home, p.prob_draw, p.prob_away, m.home_goals, m.away_goals
-            from public.match_predictions p join public.matches m on m.id = p.match_id
-            where p.is_prematch and m.status = 'complete' and m.home_goals is not null and m.away_goals is not null
-              and m.kickoff_at >= now() - make_interval(days => %s)
-            """,
-            (days,),
-        )
-        if not rows:
+        sub = [x for x in samples if x[0] >= now - timedelta(days=days)]
+        if not sub:
             continue
-        probs = np.array([[r["prob_home"], r["prob_draw"], r["prob_away"]] for r in rows], dtype=np.float64)
-        outcomes = np.array([0 if r["home_goals"] > r["away_goals"] else 2 if r["home_goals"] < r["away_goals"] else 1 for r in rows], dtype=np.int32)
-        s = evaluate_predictions(probs, outcomes)
+        s = evaluate_predictions(np.array([x[1] for x in sub], dtype=np.float64), np.array([x[2] for x in sub], dtype=np.int32))
         db.execute(
             """
             insert into public.calibration_metrics (period, scope, matches_count, log_loss, rps, brier_score, accuracy, bins, updated_at)
@@ -241,6 +231,21 @@ def run_calibrate(db: Database) -> None:
             """,
             (period, s.matches_count, s.log_loss, s.rps, s.brier_score, s.accuracy, [b.__dict__ for b in s.bins]),
         )
+
+
+def run_calibrate(db: Database) -> None:
+    rows = db.fetch_all(
+        """
+        select m.kickoff_at, p.prob_home, p.prob_draw, p.prob_away, m.home_goals, m.away_goals
+        from public.match_predictions p join public.matches m on m.id = p.match_id
+        where p.is_prematch and m.status = 'complete' and m.home_goals is not null and m.away_goals is not null
+        """
+    )
+    samples = [
+        (r["kickoff_at"], [r["prob_home"], r["prob_draw"], r["prob_away"]], 0 if r["home_goals"] > r["away_goals"] else 2 if r["home_goals"] < r["away_goals"] else 1)
+        for r in rows
+    ]
+    _save_calibration(db, samples, datetime.now(timezone.utc))
 
 
 def run_tune(db: Database, team_type: Literal["Club", "International"]) -> None:
@@ -257,17 +262,13 @@ def run_tune(db: Database, team_type: Literal["Club", "International"]) -> None:
         )
 
 
-
 def run_backfill_calibration(db: Database, months: int = 18) -> None:
     now = datetime.now(timezone.utc)
     cutoffs = [now - timedelta(days=30 * k) for k in range(months, 0, -1)]
     samples: list[tuple[datetime, list[float], int]] = []
-
     for team_type in ("Club", "International"):
         _, params = _active_params(db, team_type)
         matches, teams = _load_inputs(db, team_type)
-        if not matches:
-            continue
         for c in cutoffs:
             train = [m for m in matches if m.kickoff_at < c]
             val = [m for m in matches if c <= m.kickoff_at < c + timedelta(days=30)]
@@ -276,27 +277,10 @@ def run_backfill_calibration(db: Database, months: int = 18) -> None:
             fit = fit_dixon_coles(train, teams, as_of=c, params=params)
             lg_map, tm_map = {lg.division: lg for lg in fit.leagues}, {t.id: t for t in fit.teams}
             for m in val:
-                lg, ht, at = lg_map.get(m.division), tm_map.get(m.home_id), tm_map.get(m.away_id)
-                if not (lg and ht and at):
+                if not ((lg := lg_map.get(m.division)) and (ht := tm_map.get(m.home_id)) and (at := tm_map.get(m.away_id))):
                     continue
                 he, ae = expected_goals(lg.avg_goal, lg.home_adv, ht.offence, ht.defence, at.offence, at.defence, m.is_neutral)
                 ph, pd, pa = match_probs(he, ae, "0", fit.rho)
-                out = 0 if m.home_goals > m.away_goals else 2 if m.home_goals < m.away_goals else 1
-                samples.append((m.kickoff_at, [ph, pd, pa], out))
-
-    for period, days in (("90d", 90), ("365d", 365), ("all", 3650)):
-        sub = [x for x in samples if x[0] >= now - timedelta(days=days)]
-        if not sub:
-            continue
-        s = evaluate_predictions(np.array([x[1] for x in sub], dtype=np.float64), np.array([x[2] for x in sub], dtype=np.int32))
-        db.execute(
-            """
-            insert into public.calibration_metrics (period, scope, matches_count, log_loss, rps, brier_score, accuracy, bins, updated_at)
-            values (%s,'all',%s,%s,%s,%s,%s,%s,now())
-            on conflict (period, scope) do update set
-              matches_count=excluded.matches_count, log_loss=excluded.log_loss, rps=excluded.rps,
-              brier_score=excluded.brier_score, accuracy=excluded.accuracy, bins=excluded.bins, updated_at=now()
-            """,
-            (period, s.matches_count, s.log_loss, s.rps, s.brier_score, s.accuracy, [b.__dict__ for b in s.bins]),
-        )
+                samples.append((m.kickoff_at, [ph, pd, pa], 0 if m.home_goals > m.away_goals else 2 if m.home_goals < m.away_goals else 1))
+    _save_calibration(db, samples, now)
     logging.info("Backfilled walk-forward calibration from %d out-of-sample matches", len(samples))
