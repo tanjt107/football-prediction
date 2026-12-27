@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 import logging
+import time
 from typing import Any
 
 import httpx
@@ -177,13 +178,24 @@ _RESULTS_QUERY = """
   """
 
 
-def _post_gql(proxy_url: str, payload: dict[str, Any]) -> dict[str, Any]:
-    res = httpx.post(proxy_url.strip() or HKJC_URL, headers={"content-type": "application/json"}, json=payload, timeout=15.0)
-    res.raise_for_status()
-    body = res.json()
-    if body.get("errors"):
-        logging.warning("HKJC GraphQL errors: %s", body["errors"])
-    return body.get("data") or {}
+def _post_gql(proxy_url: str, payload: dict[str, Any], client: httpx.Client | None = None) -> dict[str, Any]:
+    url = proxy_url.strip() or HKJC_URL
+    for attempt in range(3):
+        try:
+            res = client.post(url, json=payload) if client else httpx.post(url, headers={"content-type": "application/json"}, json=payload, timeout=25.0)
+            if res.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+                time.sleep(2 ** (attempt + 1))
+                continue
+            res.raise_for_status()
+            body = res.json()
+            if body.get("errors"):
+                logging.warning("HKJC GraphQL errors: %s", body["errors"])
+            return body.get("data") or {}
+        except httpx.TransportError:
+            if attempt == 2:
+                raise
+            time.sleep(2 ** (attempt + 1))
+    return {}
 
 
 def parse_hkjc_match(raw: dict[str, Any]) -> dict[str, Any]:
@@ -371,17 +383,19 @@ def sync_hkjc_history(db: Database, proxy_url: str = "", days: int = 365) -> tup
     for w in _load_match_window(db, start_dt - timedelta(days=2), end_dt + timedelta(days=2)):
         by_day.setdefault(w["kickoff_at"].strftime("%Y-%m-%d"), []).append(w)
 
-    url, tm_updates, lg_updates, matched = proxy_url.strip() or HKJC_URL, {}, {}, 0
-    with httpx.Client(headers={"content-type": "application/json"}, timeout=15.0) as client:
+    tm_total, lg_total, matched = 0, 0, 0
+    with httpx.Client(headers={"content-type": "application/json"}, timeout=25.0) as client:
         cursor = end_dt - timedelta(days=1)
         while cursor > start_dt:
             win_start = max(start_dt, cursor - timedelta(days=28))
             s_str, e_str = win_start.strftime("%Y-%m-%d"), cursor.strftime("%Y-%m-%d")
-            page, fetched, total = 1, 0, None
+            page, fetched, total, tm_updates, lg_updates = 1, 0, None, {}, {}
             while total is None or fetched < total:
-                res = client.post(url, json={"query": _RESULTS_QUERY, "variables": {"startDate": s_str, "endDate": e_str, "startIndex": (page - 1) * 20 + 1, "endIndex": page * 20}})
-                res.raise_for_status()
-                data = res.json().get("data") or {}
+                try:
+                    data = _post_gql(proxy_url, {"query": _RESULTS_QUERY, "variables": {"startDate": s_str, "endDate": e_str, "startIndex": (page - 1) * 20 + 1, "endIndex": page * 20}}, client)
+                except Exception as exc:
+                    logging.warning("HKJC history %s..%s p%d skipped: %s", s_str, e_str, page, exc)
+                    break
                 total = int((data.get("matchNumByDate") or {}).get("total") or 0)
                 batch = data.get("matches") or []
                 if not batch:
@@ -400,9 +414,11 @@ def sync_hkjc_history(db: Database, proxy_url: str = "", days: int = 365) -> tup
                         if trn.get("code"):
                             lg_updates[int(hit["league_id"])] = (str(trn["code"]), trn.get("name_ch"))
                 page += 1
+            _apply_links(db, tm_updates, lg_updates)
+            tm_total += len(tm_updates)
+            lg_total += len(lg_updates)
             logging.info("HKJC history %s..%s: %d fetched, %d matched", s_str, e_str, fetched, matched)
             cursor = win_start - timedelta(days=1)
 
-    _apply_links(db, tm_updates, lg_updates)
-    logging.info("HKJC history sync: %d matches -> %d teams, %d leagues", matched, len(tm_updates), len(lg_updates))
-    return len(tm_updates), len(lg_updates)
+    logging.info("HKJC history sync: %d matches -> %d team updates, %d league updates", matched, tm_total, lg_total)
+    return tm_total, lg_total
