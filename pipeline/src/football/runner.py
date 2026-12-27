@@ -190,7 +190,12 @@ def run_simulate(db: Database, n_sims: int = 10_000) -> None:
             if cfg != lg.get("sim_config"):
                 db.execute("update public.leagues set sim_config = %s where id = %s", (cfg, int(lg["id"])))
             sim_matches = [SimMatch(int(m["home_team_id"]), int(m["away_team_id"]), m["home_goals"], m["away_goals"], bool(m["is_neutral"])) for m in m_rows]
-            outs = simulate_league(sim_teams, sim_matches, float(lr["avg_goal"]), float(lr["home_adv"]), float(run["rho"]), n_sims=n_sims, split_size=cfg.get("split_size"))
+            outs = simulate_league(
+                sim_teams, sim_matches, float(lr["avg_goal"]), float(lr["home_adv"]), float(run["rho"]),
+                n_sims=n_sims,
+                split_size=int(cfg["split_size"]) if cfg.get("split_size") else None,
+                promo_playoff=str(cfg["promo_playoff"]) if cfg.get("promo_playoff") else None,
+            )
             round_cols, pos_count = [], len(sim_teams)
         else:
             stage = next((st for st in (lg.get("stage_tables") or []) if st.get("teams") or st.get("groups")), None)

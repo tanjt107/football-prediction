@@ -147,7 +147,7 @@ def _run_knockout(
 
 def simulate_league(
     teams: Sequence[SimTeam], matches: Sequence[SimMatch], avg_goal: float, home_adv: float, rho: float,
-    n_sims: int = 10_000, seed: int = 42, split_size: int | None = None,
+    n_sims: int = 10_000, seed: int = 42, split_size: int | None = None, promo_playoff: str | None = None,
 ) -> list[SimTeamOutput]:
     rng = np.random.default_rng(seed)
     ordered = [t.team_id for t in teams]
@@ -173,12 +173,28 @@ def simulate_league(
     group_names = sorted({t.group for t in teams if t.group})
     buckets = [[i for i, t in enumerate(teams) if t.group == g] for g in group_names] if group_names else [list(range(len(teams)))]
     pos_probs: list[dict[str, float]] = [{} for _ in teams]
+    extra_rounds: dict[int, dict[str, float]] = {}
     for bucket in buckets:
         ranks = _rank_table(pts[bucket], gd[bucket], gf[bucket], rng)
         for li, gi in enumerate(bucket):
             pos_probs[gi] = {f"_{p + 1}": round(v, 4) for p in range(len(bucket)) if (v := float(np.mean(ranks[li] == p))) > 0}
+        if promo_playoff == "efl6" and len(bucket) >= 8:
+            ord_ids = np.empty_like(ranks)
+            ord_ids[ranks, np.arange(n_sims)] = np.array([ordered[i] for i in bucket], dtype=np.int64)[:, None]
+            w58 = _simulate_knockout_tie(ord_ids[4], ord_ids[7], team_map, avg_goal, home_adv, rho, False, False, rng)
+            w67 = _simulate_knockout_tie(ord_ids[5], ord_ids[6], team_map, avg_goal, home_adv, rho, False, False, rng)
+            sf1 = _simulate_knockout_tie(ord_ids[2], w67, team_map, avg_goal, home_adv, rho, True, False, rng)
+            sf2 = _simulate_knockout_tie(ord_ids[3], w58, team_map, avg_goal, home_adv, rho, True, False, rng)
+            po_win = _simulate_knockout_tie(sf1, sf2, team_map, avg_goal, home_adv, rho, False, True, rng)
+            promoted = np.concatenate([ord_ids[0], ord_ids[1], po_win])
+            vals, cnts = np.unique(promoted, return_counts=True)
+            for tid, cnt in zip(vals, cnts):
+                extra_rounds[int(tid)] = {"promoted": round(float(cnt) / n_sims, 4)}
 
-    return [SimTeamOutput(t.team_id, t.group, round(float(pts[i].mean()), 1), round(float(gd[i].mean()), 1), pos_probs[i]) for i, t in enumerate(teams)]
+    return [
+        SimTeamOutput(t.team_id, t.group, round(float(pts[i].mean()), 1), round(float(gd[i].mean()), 1), pos_probs[i], extra_rounds.get(t.team_id, {}))
+        for i, t in enumerate(teams)
+    ]
 
 
 def simulate_knockout_bracket(

@@ -9,7 +9,7 @@ export type RankingRow = { team_id: number; solver_id: string; rank: number; nam
 export type RankingsGroup = { updated_at: string | null; avg_goal: number; home_adv: number; rho: number; rows: RankingRow[] };
 export type RankingsData = Record<"Club" | "International", RankingsGroup>;
 export type SimulationRow = { team_id: number; name_en: string; name_zh: string | null; transfermarkt_id: number | null; rating_linear: number | null; expected_points: number; expected_gd: number; positions: Record<string, number>; rounds: Record<string, number> };
-export type SimulationLeague = { league_id: number; name_en: string; name_zh: string | null; display_order: number; position_count: number; round_columns: string[]; top_spots: number; relegation_spots: number; updated_at: string; rows: SimulationRow[] };
+export type SimulationLeague = { league_id: number; name_en: string; name_zh: string | null; display_order: number; position_count: number; round_columns: string[]; top_spots: number; playoff_spots: number; relegation_spots: number; rel_playoff_spots: number; updated_at: string; rows: SimulationRow[] };
 export type TeamDetailData = { team: TeamRef & { type: "Club" | "International"; country: string; league_en: string | null; league_zh: string | null }; history: Array<{ date: string; rating_linear: number; offence: number; defence: number; rank: number | null }>; recent: MatchItem[]; upcoming: MatchItem[] };
 export type CalibrationRow = { period: string; matches_count: number; log_loss: number; rps: number; brier_score: number; accuracy: number; bins: Array<{ predicted: number; observed: number; count: number }>; updated_at: string };
 export type ValuePickItem = { match_id: number; market: "HAD" | "HDC"; selection: string; line: string | null; model_prob: number; hkjc_odds: number; edge: number; kelly_fraction: number; kickoff_at: string; league: LeagueRef; home: TeamRef; away: TeamRef };
@@ -123,11 +123,12 @@ export async function getSimulations(): Promise<SimulationLeague[]> {
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return (sims as any[]).map((s) => {
-    const lg = one<{ name_en: string; name_zh: string | null; display_order: number; sim_config?: { top_spots?: number; relegation_spots?: number } | null }>(s.league)!;
+    const lg = one<{ name_en: string; name_zh: string | null; display_order: number; sim_config?: { top_spots?: number; playoff_spots?: number; relegation_spots?: number; rel_playoff_spots?: number } | null }>(s.league)!;
     return {
       league_id: s.league_id, name_en: lg.name_en, name_zh: lg.name_zh, display_order: lg.display_order,
       position_count: s.position_count ?? 0, round_columns: s.round_columns ?? [],
-      top_spots: lg.sim_config?.top_spots ?? 4, relegation_spots: lg.sim_config?.relegation_spots ?? 3, updated_at: s.updated_at,
+      top_spots: lg.sim_config?.top_spots ?? 4, playoff_spots: lg.sim_config?.playoff_spots ?? 0,
+      relegation_spots: lg.sim_config?.relegation_spots ?? 3, rel_playoff_spots: lg.sim_config?.rel_playoff_spots ?? 0, updated_at: s.updated_at,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       rows: (s.rows ?? []).map((r: any) => {
         const t = teamMap.get(r.team_id);

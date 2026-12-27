@@ -31,18 +31,17 @@ DEFAULT_PARAMS: dict[Literal["Club", "International"], ModelParams] = {
     ),
 }
 
-LEAGUE_SIM_DEFAULTS: dict[str, dict[str, int]] = {
-    "Hong Kong Hong Kong Premier League": {"top_spots": 1, "relegation_spots": 0},
+LEAGUE_SIM_DEFAULTS: dict[str, dict[str, int | str]] = {
+    "Hong Kong Hong Kong Premier League": {"top_spots": 1, "relegation_spots": 1},
     "England Premier League": {"top_spots": 4, "relegation_spots": 3},
-    "England Championship": {"top_spots": 2, "relegation_spots": 3},
+    "England Championship": {"top_spots": 2, "playoff_spots": 6, "relegation_spots": 3, "promo_playoff": "efl6"},
     "Spain La Liga": {"top_spots": 4, "relegation_spots": 3},
     "Italy Serie A": {"top_spots": 4, "relegation_spots": 3},
-    "Germany Bundesliga": {"top_spots": 4, "relegation_spots": 3},
-    "France Ligue 1": {"top_spots": 4, "relegation_spots": 3},
+    "Germany Bundesliga": {"top_spots": 4, "relegation_spots": 2, "rel_playoff_spots": 1},
+    "France Ligue 1": {"top_spots": 4, "relegation_spots": 2, "rel_playoff_spots": 1},
     "Japan J1 League": {"top_spots": 3, "relegation_spots": 3},
     "China Chinese Super League": {"top_spots": 3, "relegation_spots": 2},
     "China China League One": {"top_spots": 2, "relegation_spots": 2},
-    "Scotland Premiership": {"top_spots": 2, "relegation_spots": 2, "split_size": 6},
 }
 
 

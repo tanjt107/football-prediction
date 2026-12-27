@@ -40,8 +40,18 @@ export function SimulationsView({ leagues }: { leagues: SimulationLeague[] }) {
     const cols: Array<{ key: string; label: string; get: (r: SimulationRow) => number; neg: boolean }> = [
       { key: "win", label: t("champ"), get: (r) => r.positions._1 ?? 0, neg: false },
     ];
+    if (active.rows.some((r) => (r.rounds.promoted ?? 0) > 0)) {
+      cols.push({ key: "promo", label: t("promoted"), get: (r) => r.rounds.promoted ?? 0, neg: false });
+    }
     if (active.top_spots > 1 && active.top_spots < n) {
       cols.push({ key: "top", label: `${t("topZone")}${active.top_spots}`, get: (r) => sumPos(r, 1, active.top_spots), neg: false });
+    }
+    if (active.playoff_spots > 0 && active.top_spots + active.playoff_spots <= n) {
+      cols.push({ key: "po", label: `${t("playoff")} (${active.top_spots + 1}-${active.top_spots + active.playoff_spots})`, get: (r) => sumPos(r, active.top_spots + 1, active.top_spots + active.playoff_spots), neg: false });
+    }
+    if (active.rel_playoff_spots > 0 && active.relegation_spots + active.rel_playoff_spots < n) {
+      const poEnd = n - active.relegation_spots;
+      cols.push({ key: "relpo", label: t("relPlayoff"), get: (r) => sumPos(r, poEnd - active.rel_playoff_spots + 1, poEnd), neg: true });
     }
     if (active.relegation_spots > 0 && active.relegation_spots < n) {
       cols.push({ key: "rel", label: t("relegation"), get: (r) => sumPos(r, n - active.relegation_spots + 1, n), neg: true });
