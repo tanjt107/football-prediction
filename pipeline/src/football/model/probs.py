@@ -1,0 +1,112 @@
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+MAX_GOALS = 12
+LOG_RATE_MIN = -3.0
+LOG_RATE_MAX = 2.5
+DEFAULT_BASE_GOALS = 1.37
+DEFAULT_RHO = -0.05
+
+
+def expected_goals(
+    avg_goal: float,
+    home_adv: float,
+    home_offence: float,
+    home_defence: float,
+    away_offence: float,
+    away_defence: float,
+    is_neutral: bool = False,
+) -> tuple[float, float]:
+    ha = 0.0 if is_neutral else home_adv
+    home_log = max(LOG_RATE_MIN, min(LOG_RATE_MAX, avg_goal + ha + home_offence + away_defence))
+    away_log = max(LOG_RATE_MIN, min(LOG_RATE_MAX, avg_goal - ha + away_offence + home_defence))
+    return math.exp(home_log), math.exp(away_log)
+
+
+def _poisson_pmf(rate: float, max_goals: int = MAX_GOALS) -> np.ndarray:
+    rate = max(float(rate), 1e-6)
+    probs = np.empty(max_goals + 1, dtype=np.float64)
+    p = math.exp(-rate)
+    probs[0] = p
+    for k in range(1, max_goals):
+        p = p * rate / k
+        probs[k] = p
+    probs[max_goals] = max(0.0, 1.0 - float(probs[:max_goals].sum()))
+    return probs
+
+
+def score_matrix(
+    home_exp: float, away_exp: float, rho: float = DEFAULT_RHO, max_goals: int = MAX_GOALS
+) -> np.ndarray:
+    h, a = max(float(home_exp), 1e-6), max(float(away_exp), 1e-6)
+    upper = min(1.0 / (h * a), 1.0) - 1e-6
+    lower = max(-1.0 / h, -1.0 / a) + 1e-6
+    eff_rho = max(lower, min(upper, float(rho))) if lower < upper else 0.0
+
+    mat = np.outer(_poisson_pmf(h, max_goals), _poisson_pmf(a, max_goals))
+    mat[0, 0] *= max(1.0 - h * a * eff_rho, 1e-6)
+    mat[0, 1] *= max(1.0 + h * eff_rho, 1e-6)
+    mat[1, 0] *= max(1.0 + a * eff_rho, 1e-6)
+    mat[1, 1] *= max(1.0 - eff_rho, 1e-6)
+    total = float(mat.sum())
+    return mat / total if total > 0 else mat
+
+
+def score_cdf(
+    home_exp: float, away_exp: float, rho: float = DEFAULT_RHO, max_goals: int = MAX_GOALS
+) -> np.ndarray:
+    cdf = np.cumsum(score_matrix(home_exp, away_exp, rho, max_goals).ravel())
+    cdf[-1] = 1.0
+    return cdf
+
+
+def match_probs(
+    home_exp: float, away_exp: float, handicap: str = "0", rho: float = DEFAULT_RHO
+) -> tuple[float, float, float]:
+    mat = score_matrix(home_exp, away_exp, rho)
+    idx = np.arange(mat.shape[0])
+    diff = idx[:, None] - idx[None, :]
+    lines = [float(x) for x in str(handicap).split("/") if x.strip()] or [0.0]
+
+    p_home = p_draw = p_away = 0.0
+    for line in lines:
+        adj = diff + line
+        p_home += float(mat[adj > 1e-9].sum())
+        p_away += float(mat[adj < -1e-9].sum())
+        p_draw += float(mat[np.abs(adj) <= 1e-9].sum())
+    n = len(lines)
+    return p_home / n, p_draw / n, p_away / n
+
+
+def team_rating(
+    offence: float, defence: float, base_goals: float = DEFAULT_BASE_GOALS, rho: float = DEFAULT_RHO
+) -> tuple[float, float, float]:
+    off_goals = base_goals * math.exp(max(LOG_RATE_MIN, min(LOG_RATE_MAX, offence)))
+    def_goals = base_goals * math.exp(max(LOG_RATE_MIN, min(LOG_RATE_MAX, defence)))
+    p_win, p_draw, _ = match_probs(off_goals, def_goals, "0", rho)
+    return off_goals, def_goals, (p_win * 3.0 + p_draw) / 3.0 * 100.0
+
+
+def kelly_fraction(
+    model_prob: float, decimal_odds: float, fraction: float = 0.25, max_stake: float = 0.05
+) -> tuple[float, float]:
+    if decimal_odds <= 1.0 or not (0.0 < model_prob < 1.0):
+        return 0.0, 0.0
+    edge = model_prob * decimal_odds - 1.0
+    return (edge, min(max_stake, (edge / (decimal_odds - 1.0)) * fraction)) if edge > 0 else (edge, 0.0)
+
+
+def sample_scorelines(
+    home_exp: float,
+    away_exp: float,
+    rho: float,
+    size: int,
+    rng: np.random.Generator,
+    max_goals: int = MAX_GOALS,
+) -> tuple[np.ndarray, np.ndarray]:
+    picks = np.searchsorted(score_cdf(home_exp, away_exp, rho, max_goals), rng.random(size), side="right")
+    cols = max_goals + 1
+    return picks // cols, picks % cols

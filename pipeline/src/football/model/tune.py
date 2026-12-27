@@ -1,0 +1,101 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Sequence
+
+import numpy as np
+
+from football.config import ModelParams
+from football.model.calibration import CalibrationSummary, evaluate_predictions
+from football.model.probs import expected_goals, match_probs
+from football.model.solver import MatchInput, TeamInput, fit_dixon_coles
+
+
+@dataclass(frozen=True)
+class TuneOutcome:
+    best_params: ModelParams
+    best_metrics: CalibrationSummary
+    current_metrics: CalibrationSummary
+    should_promote: bool
+
+
+def walk_forward_evaluate(
+    matches: Sequence[MatchInput],
+    teams: Sequence[TeamInput],
+    eval_dates: Sequence[datetime],
+    params: ModelParams,
+    step_days: int = 30,
+) -> CalibrationSummary:
+    ordered = sorted(matches, key=lambda m: m.kickoff_at)
+    probs_list: list[tuple[float, float, float]] = []
+    outcomes: list[int] = []
+
+    for cutoff in eval_dates:
+        horizon = cutoff + timedelta(days=step_days)
+        train = [m for m in ordered if m.kickoff_at < cutoff]
+        test = [m for m in ordered if cutoff <= m.kickoff_at < horizon]
+        if len(train) < 20 or not test:
+            continue
+
+        fitted = fit_dixon_coles(train, teams, as_of=cutoff, params=params)
+        lg_map = {lg.division: lg for lg in fitted.leagues}
+        tm_map = {t.id: t for t in fitted.teams}
+
+        for m in test:
+            lg = lg_map.get(m.division)
+            ht, at = tm_map.get(m.home_id), tm_map.get(m.away_id)
+            if not lg or not ht or not at:
+                continue
+            he, ae = expected_goals(
+                lg.avg_goal, lg.home_adv, ht.offence, ht.defence, at.offence, at.defence, m.is_neutral
+            )
+            probs_list.append(match_probs(he, ae, "0", fitted.rho))
+            outcomes.append(0 if m.home_goals > m.away_goals else 2 if m.home_goals < m.away_goals else 1)
+
+    if not outcomes:
+        return CalibrationSummary(0, 999.0, 999.0, 999.0, 0.0, [])
+    return evaluate_predictions(np.array(probs_list), np.array(outcomes))
+
+
+DEFAULT_SEARCH_GRID: dict[str, tuple[float, ...]] = {
+    "xg_weight": (0.0, 0.4, 0.6, 0.75),
+    "late_goal_discount": (0.0, 0.3, 0.5),
+    "half_life_days": (90.0, 150.0, 240.0, 365.0),
+    "season_decay": (0.8, 0.9, 1.0),
+    "l2_team": (0.4, 0.75, 1.25),
+    "cup_weight": (0.5, 0.75, 1.0),
+    "friendly_weight": (0.3, 0.5, 1.0),
+}
+
+
+def tune_hyperparameters(
+    matches: Sequence[MatchInput],
+    teams: Sequence[TeamInput],
+    current_params: ModelParams,
+    eval_dates: Sequence[datetime],
+    step_days: int = 30,
+    min_improvement: float = 0.0005,
+    search_grid: dict[str, tuple[float, ...]] | None = None,
+) -> TuneOutcome:
+    grid = search_grid or DEFAULT_SEARCH_GRID
+    baseline = walk_forward_evaluate(matches, teams, eval_dates, current_params, step_days)
+    best_params = current_params
+    best_metrics = baseline
+
+    for field, candidates in grid.items():
+        cur_val = getattr(best_params, field)
+        for val in candidates:
+            if val == cur_val:
+                continue
+            trial_params = best_params.model_copy(update={field: val})
+            metrics = walk_forward_evaluate(matches, teams, eval_dates, trial_params, step_days)
+            if metrics.matches_count > 0 and metrics.log_loss < best_metrics.log_loss:
+                best_params = trial_params
+                best_metrics = metrics
+
+    should_promote = (
+        best_metrics.matches_count > 0
+        and (baseline.log_loss - best_metrics.log_loss) > min_improvement
+    )
+    return TuneOutcome(best_params, best_metrics, baseline, should_promote)
