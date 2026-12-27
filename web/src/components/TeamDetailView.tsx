@@ -1,6 +1,6 @@
 "use client";
 
-import { Crest, ProbBar, TeamLink, expGoalRate, formatTime, matchOutcome, spiScore } from "@/components/Ui";
+import { Crest, LeagueLogo, ProbBar, TeamLink, expGoalRate, formatTime, matchOutcome, spiScore } from "@/components/Ui";
 import { useApp } from "@/lib/i18n";
 import type { MatchItem, TeamDetailData } from "@/lib/supabase";
 
@@ -25,13 +25,20 @@ function Sparkline({ points }: { points: Array<{ date: string; value: number }> 
 }
 
 function MatchRows({ items, showScore }: { items: MatchItem[]; showScore: boolean }) {
+  const { pickName } = useApp();
   return (
     <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
       {items.map((m) => {
         const outcome = showScore ? matchOutcome(m.home_goals, m.away_goals) : null;
         return (
-          <div key={m.id} className="grid grid-cols-1 items-center gap-3 px-4 py-2.5 md:grid-cols-[90px_1fr_160px]">
-            <span className="text-xs tabular-nums text-slate-500">{formatTime(m.kickoff_at)}</span>
+          <div key={m.id} className="grid grid-cols-1 items-center gap-3 px-4 py-2.5 md:grid-cols-[200px_1fr_160px]">
+            <div className="min-w-0 space-y-0.5 text-xs text-slate-500">
+              <div className="tabular-nums">{formatTime(m.kickoff_at)}</div>
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                <LeagueLogo id={m.league.transfermarkt_id} name={m.league.name_en} size={14} />
+                <span className="truncate">{pickName(m.league.name_en, m.league.name_zh)}</span>
+              </div>
+            </div>
             <div className="flex items-center gap-2 text-sm">
               <TeamLink team={m.home} size={18} reverse className="flex-1" />
               <span className="w-12 text-center font-semibold tabular-nums">
