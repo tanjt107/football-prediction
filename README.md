@@ -1,6 +1,8 @@
 # Football Analysis (v3)
 
-Automated football ratings, match probability forecasts, league & cup Monte Carlo simulations, and HKJC value analysis — powered by **Supabase (Postgres)**, **Next.js on Vercel**, and **GitHub Actions** (\$0/month, zero external AI dependencies).
+**Live:** [Football Analysis](https://football-prediction-chi.vercel.app/)
+
+Automated football ratings, match probability forecasts, league & cup Monte Carlo simulations, and HKJC value analysis — powered by **Supabase (Postgres)**, **Next.js on Vercel**, and **GitHub Actions** ($0/month, zero external AI dependencies).
 
 ## Architecture
 
@@ -30,4 +32,4 @@ pytest -v pipeline/tests
 - **Vercel**: Import this repo with **Root Directory = `web`** and set `NEXT_PUBLIC_SUPABASE_URL` & `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`.
 - **GitHub Actions**:
   - **Secrets**: `DATABASE_URL`, `FOOTYSTATS_API_KEY`
-  - **Variables (optional)**: `HKJC_PROXY_URL` (`https://<your-vercel-app>/api/hkjc-proxy`)
+  - **Variables (optional)**: `HKJC_PROXY_URL` (`https://football-prediction-chi.vercel.app/api/hkjc-proxy`)
