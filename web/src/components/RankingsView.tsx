@@ -4,9 +4,12 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import { Crest, EmptyState, Tabs, expGoalRate, formatTime, spiScore } from "@/components/Ui";
 import { useApp } from "@/lib/i18n";
-import type { RankingsData } from "@/lib/supabase";
+import type { RankingRow, RankingsData } from "@/lib/supabase";
 
-type SortKey = "rank" | "offence" | "defence" | "rating_linear";
+type SortKey = "rank" | "offence" | "defence" | "rating_linear" | "delta";
+
+const ratingDelta = (r: RankingRow) =>
+  r.prev_rating_linear != null ? spiScore(r.rating_linear) - spiScore(r.prev_rating_linear) : null;
 
 export function RankingsView({ data }: { data: RankingsData }) {
   const { t, pickName } = useApp();
@@ -21,7 +24,16 @@ export function RankingsView({ data }: { data: RankingsData }) {
     const list = q
       ? current.rows.filter((r) => `${r.name_en} ${r.name_zh ?? ""} ${r.league_en ?? ""} ${r.league_zh ?? ""} ${r.country}`.toLowerCase().includes(q))
       : current.rows;
-    return list.toSorted((a, b) => (sortAsc ? a[sortKey] - b[sortKey] : b[sortKey] - a[sortKey]));
+    return list.toSorted((a, b) => {
+      if (sortKey === "delta") {
+        const da = ratingDelta(a), db = ratingDelta(b);
+        if (da == null && db == null) return a.rank - b.rank;
+        if (da == null) return 1;
+        if (db == null) return -1;
+        return sortAsc ? da - db : db - da;
+      }
+      return sortAsc ? a[sortKey] - b[sortKey] : b[sortKey] - a[sortKey];
+    });
   }, [current.rows, query, sortKey, sortAsc]);
 
   const onSort = (k: SortKey) => {
@@ -54,24 +66,41 @@ export function RankingsView({ data }: { data: RankingsData }) {
                 <th className="cursor-pointer px-4 py-2.5 text-right" onClick={() => onSort("offence")}>{t("offence")}</th>
                 <th className="cursor-pointer px-4 py-2.5 text-right" onClick={() => onSort("defence")}>{t("defence")}</th>
                 <th className="cursor-pointer px-4 py-2.5 text-right" onClick={() => onSort("rating_linear")}>{t("rating")}</th>
+                <th className="cursor-pointer whitespace-nowrap px-4 py-2.5 text-right" onClick={() => onSort("delta")}>
+                  {t("trend")}{current.compare_days ? ` (${current.compare_days}${t("daysUnit")})` : ""}
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 tabular-nums dark:divide-slate-800/80">
-              {rows.map((r) => (
-                <tr key={r.solver_id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                  <td className="px-4 py-2.5 font-medium text-slate-500">{r.rank}</td>
-                  <td className="px-4 py-2.5">
-                    <Link href={`/teams/${r.team_id}`} className="flex items-center gap-2.5 font-medium hover:underline">
-                      <Crest id={r.transfermarkt_id} name={r.name_en} />
-                      <span>{pickName(r.name_en, r.name_zh)}</span>
-                    </Link>
-                  </td>
-                  {teamType === "Club" ? <td className="px-4 py-2.5 text-xs text-slate-500">{r.league_en ? pickName(r.league_en, r.league_zh) : "—"}</td> : null}
-                  <td className="px-4 py-2.5 text-right text-emerald-600 dark:text-emerald-400">{expGoalRate(r.offence, current.avg_goal).toFixed(2)}</td>
-                  <td className="px-4 py-2.5 text-right text-sky-600 dark:text-sky-400">{expGoalRate(r.defence, current.avg_goal).toFixed(2)}</td>
-                  <td className="px-4 py-2.5 text-right font-semibold">{spiScore(r.rating_linear).toFixed(1)}</td>
-                </tr>
-              ))}
+              {rows.map((r) => {
+                const delta = ratingDelta(r);
+                return (
+                  <tr key={r.solver_id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                    <td className="px-4 py-2.5 font-medium text-slate-500">{r.rank}</td>
+                    <td className="px-4 py-2.5">
+                      <Link href={`/teams/${r.team_id}`} className="flex items-center gap-2.5 font-medium hover:underline">
+                        <Crest id={r.transfermarkt_id} name={r.name_en} />
+                        <span>{pickName(r.name_en, r.name_zh)}</span>
+                      </Link>
+                    </td>
+                    {teamType === "Club" ? <td className="px-4 py-2.5 text-xs text-slate-500">{r.league_en ? pickName(r.league_en, r.league_zh) : "—"}</td> : null}
+                    <td className="px-4 py-2.5 text-right text-emerald-600 dark:text-emerald-400">{expGoalRate(r.offence, current.avg_goal).toFixed(2)}</td>
+                    <td className="px-4 py-2.5 text-right text-sky-600 dark:text-sky-400">{expGoalRate(r.defence, current.avg_goal).toFixed(2)}</td>
+                    <td className="px-4 py-2.5 text-right font-semibold">{spiScore(r.rating_linear).toFixed(1)}</td>
+                    <td className="whitespace-nowrap px-4 py-2.5 text-right text-xs font-medium">
+                      {delta == null ? (
+                        <span className="text-slate-400">—</span>
+                      ) : delta >= 0.05 ? (
+                        <span className="text-emerald-600 dark:text-emerald-400">▲ +{delta.toFixed(1)}</span>
+                      ) : delta <= -0.05 ? (
+                        <span className="text-rose-600 dark:text-rose-400">▼ {delta.toFixed(1)}</span>
+                      ) : (
+                        <span className="text-slate-400">0.0</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

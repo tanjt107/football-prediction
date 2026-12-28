@@ -87,3 +87,28 @@ def test_simulate_cup_swiss_and_groups():
     cols2, outs2 = simulate_cup(g_teams, g_matches, groups, 0.3, 0.12, -0.05, n_sims=500, seed=4)
     assert cols2 == ["qf", "sf", "final", "winner"]
     assert np.isclose(sum(o.rounds.get("winner", 0.0) for o in outs2), 1.0, atol=2e-2)
+    assert {o.group for o in outs2} == {"G0", "G1", "G2", "G3"}
+
+    # Drawn knockout round with 1st-leg result (4 ties = QF)
+    ko_ms = [
+        SimMatch(1, 2, home_goals=3, away_goals=0), SimMatch(2, 1),
+        SimMatch(3, 4), SimMatch(4, 3),
+        SimMatch(5, 6), SimMatch(6, 5),
+        SimMatch(7, 8), SimMatch(8, 7),
+    ]
+    cols3, outs3 = simulate_cup(g_teams, g_matches, groups, 0.3, 0.12, -0.05, n_sims=600, seed=5, ko_matches=ko_ms, ko_round_name="Quarter-finals")
+    assert cols3 == ["qf", "sf", "final", "winner"]
+    by_id3 = {o.team_id: o for o in outs3}
+    assert by_id3[1].rounds.get("qf") == 1.0
+    assert by_id3[9].rounds == {}
+    assert by_id3[1].rounds.get("sf", 0.0) > 0.9
+    assert np.isclose(sum(o.rounds.get("winner", 0.0) for o in outs3), 1.0, atol=2e-2)
+
+    # AFC Champions League Elite (East + West 8+ teams each)
+    acl_teams = [SimTeam(i, 0.4 - 0.03 * i, -0.3 + 0.02 * i) for i in range(1, 17)]
+    acl_groups = [("East", list(range(1, 9))), ("West", list(range(9, 17)))]
+    acl_matches = [SimMatch(i, i + 1) for i in range(1, 8)] + [SimMatch(i, i + 1) for i in range(9, 16)]
+    cols4, outs4 = simulate_cup(acl_teams, acl_matches, acl_groups, 0.3, 0.12, -0.05, n_sims=500, seed=6)
+    assert cols4 == ["r16", "qf", "sf", "final", "winner"]
+    assert {o.group for o in outs4} == {"East", "West"}
+    assert np.isclose(sum(o.rounds.get("winner", 0.0) for o in outs4), 1.0, atol=2e-2)
