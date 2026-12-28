@@ -161,7 +161,13 @@ def run_solve(db: Database, team_type: TeamType) -> None:
         join public.leagues l on m.league_id = l.id
         join public.teams ht on m.home_team_id = ht.id
         join public.teams at on m.away_team_id = at.id
-        left join public.hkjc_odds o on o.match_id = m.id
+        left join lateral (
+          select had_h, had_d, had_a, hdc_line, hdc_h, hdc_a
+          from public.hkjc_odds
+          where match_id = m.id
+          order by abs(extract(epoch from (kickoff_at - m.kickoff_at))) asc, updated_at desc
+          limit 1
+        ) o on true
         where m.status = 'incomplete' and l.type = %s and m.kickoff_at <= now() + interval '14 days'
         """,
         (team_type,),

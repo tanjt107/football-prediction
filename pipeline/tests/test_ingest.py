@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from football.ingest.footystats import normalize_match, select_seasons_to_sync
-from football.ingest.hkjc import match_hkjc_by_schedule, parse_hkjc_champion_odds, parse_hkjc_match
+from football.ingest.hkjc import is_women_match, match_hkjc_by_schedule, parse_hkjc_champion_odds, parse_hkjc_match
 from football.ingest.wikidata import _clean_zh
 
 
@@ -95,6 +95,37 @@ def test_match_hkjc_by_schedule():
     assert hit is not None and hit["id"] == 77
 
 
+def test_women_and_youth_matches_are_rejected():
+    assert is_women_match("A-League Women", "女子澳洲職業聯賽") is True
+    assert is_women_match("Brisbane Roar Women", "布里斯班獅吼女足") is True
+    assert is_women_match("British Virgin Islands", "英屬處女群島") is False
+    assert is_women_match("A-League Men", "澳洲職業聯賽") is False
+
+    ko_men = datetime(2026, 12, 30, 8, 40, tzinfo=timezone.utc)
+    ko_women = datetime(2026, 12, 30, 5, 50, tzinfo=timezone.utc)
+    cands = [{"id": 8597497, "league_id": 17326, "home_team_id": 604, "away_team_id": 600, "kickoff_at": ko_men, "home_en": "Brisbane Roar", "away_en": "Perth Glory FC"}]
+    assert match_hkjc_by_schedule(
+        {
+            "kickoff_at": ko_women,
+            "tournament_name_en": "A-League Women",
+            "tournament_name_zh": "女子澳洲職業聯賽",
+            "home_name_en": "Brisbane Roar Women",
+            "home_name_zh": "布里斯班獅吼女足",
+            "away_name_en": "Perth Glory Women",
+            "away_name_zh": "珀斯光輝女足",
+        },
+        cands,
+        None,
+        None,
+    ) is None
+    assert match_hkjc_by_schedule(
+        {"kickoff_at": ko_men, "home_name_en": "Brisbane Roar U21", "away_name_en": "Perth Glory U21"},
+        cands,
+        None,
+        None,
+    ) is None
+
+
 def test_clean_zh_strips_suffix():
     assert _clean_zh("理文足球會") == "理文"
     assert _clean_zh("香港足球代表隊") == "香港"
@@ -143,3 +174,15 @@ def test_parse_hkjc_champion_odds():
     assert rows[0]["hkjc_selection_id"] == "50002023"
     assert rows[0]["odds"] == 1.90
     assert rows[1]["odds"] is None and rows[1]["selection_status"] == "ELIMINATED"
+
+    # Women's champion tournaments are filtered out
+    raw_women = [
+        {
+            "id": "50099999",
+            "code": "AD1W",
+            "name_en": "A-League Women",
+            "name_ch": "女子澳洲職業聯賽",
+            "foPools": raw[0]["foPools"],
+        }
+    ]
+    assert parse_hkjc_champion_odds(raw_women) == []

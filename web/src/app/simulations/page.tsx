@@ -1,9 +1,9 @@
 import { SimulationsView } from "@/components/SimulationsView";
-import { getSimulationsPageData } from "@/lib/supabase";
+import { getSimulations } from "@/lib/supabase";
 
 export const revalidate = 300;
 
 export default async function SimulationsPage() {
-  const { leagues, championOdds } = await getSimulationsPageData();
-  return <SimulationsView leagues={leagues} championOdds={championOdds} />;
+  const leagues = await getSimulations();
+  return <SimulationsView leagues={leagues} />;
 }

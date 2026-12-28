@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 import logging
+import re
 from typing import Any
 
 import httpx
@@ -11,6 +12,18 @@ from football.db import Database
 from football.ingest import request_json
 
 HKJC_URL = "https://info.cld.hkjc.com/graphql/base/"
+
+_WOMEN_EN_RE = re.compile(r"\b(women|women's|womens|ladies|female|girls)\b|\(w\)", re.IGNORECASE)
+_WOMEN_ZH_RE = re.compile(r"女子|女足")
+_YOUTH_RE = re.compile(r"\b(u-?1[6-9]|u-?2[0-3]|under[\s-]?(?:1[6-9]|2[0-3])|youth|reserves?)\b|青年|預備隊|U1[6-9]|U2[0-3]", re.IGNORECASE)
+
+
+def is_women_match(*names: str | None) -> bool:
+    return any(n and (_WOMEN_EN_RE.search(n) or _WOMEN_ZH_RE.search(n)) for n in names)
+
+
+def _has_youth_tag(name: str | None) -> bool:
+    return bool(name and _YOUTH_RE.search(name))
 
 _MATCHES_QUERY = """
       query matchList($startIndex: Int, $endIndex: Int,$startDate: String, $endDate: String, $matchIds: [String], $tournIds: [String], $fbOddsTypes: [FBOddsType]!, $fbOddsTypesM: [FBOddsType]!, $inplayOnly: Boolean, $featuredMatchesOnly: Boolean, $frontEndIds: [String], $earlySettlementOnly: Boolean, $showAllMatch: Boolean) {
@@ -294,23 +307,37 @@ def fetch_hkjc_matches(proxy_url: str = "") -> list[dict[str, Any]]:
         "variables": {"fbOddsTypes": ["HAD", "HDC"], "fbOddsTypesM": ["HAD", "HDC"], "showAllMatch": True},
     })
     raw = data.get("matches") or []
-    logging.info("HKJC fetched %d matches", len(raw))
-    return [parse_hkjc_match(m) for m in raw]
+    parsed = [
+        m for m in (parse_hkjc_match(r) for r in raw)
+        if not is_women_match(
+            m["tournament_name_en"], m["tournament_name_zh"],
+            m["home_name_en"], m["home_name_zh"],
+            m["away_name_en"], m["away_name_zh"],
+        )
+    ]
+    logging.info("HKJC fetched %d matches (%d kept after filtering women's)", len(raw), len(parsed))
+    return parsed
 
 
 def parse_hkjc_champion_odds(raw_tournaments: list[dict[str, Any]]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for trn in raw_tournaments or []:
+        if is_women_match(trn.get("name_en"), trn.get("name_ch")):
+            continue
         tid = str(trn.get("id") or "")
         tcode = str(trn.get("code") or "") or None
         for pool in trn.get("foPools") or []:
             if pool.get("oddsType") != "CHP" or not (pid := str(pool.get("id") or "")):
+                continue
+            if is_women_match(pool.get("name_en"), pool.get("name_ch")):
                 continue
             for line in pool.get("lines") or []:
                 for combo in line.get("combinations") or []:
                     sels = combo.get("selections") or []
                     sel = sels[0] if sels else {}
                     if not (sid := str(sel.get("selId") or combo.get("combId") or "")):
+                        continue
+                    if is_women_match(sel.get("name_en"), sel.get("name_ch")):
                         continue
                     rows.append({
                         "hkjc_pool_id": pid,
@@ -420,9 +447,24 @@ def match_hkjc_by_schedule(
     known_hid: int | None,
     known_aid: int | None,
 ) -> dict[str, Any] | None:
+    if is_women_match(
+        hkjc_match.get("tournament_name_en"),
+        hkjc_match.get("tournament_name_zh"),
+        hkjc_match.get("home_name_en"),
+        hkjc_match.get("home_name_zh"),
+        hkjc_match.get("away_name_en"),
+        hkjc_match.get("away_name_zh"),
+    ):
+        return None
+    hkjc_hy = _has_youth_tag(hkjc_match.get("home_name_en"))
+    hkjc_ay = _has_youth_tag(hkjc_match.get("away_name_en"))
     best, best_score = None, 0.0
     for c in candidates:
         if abs((c["kickoff_at"] - hkjc_match["kickoff_at"]).total_seconds()) > 10_800:
+            continue
+        if is_women_match(c.get("home_en"), c.get("away_en")):
+            continue
+        if hkjc_hy != _has_youth_tag(c.get("home_en")) or hkjc_ay != _has_youth_tag(c.get("away_en")):
             continue
         if known_hid and c["home_team_id"] == known_hid and _name_sim(hkjc_match["away_name_en"], c["away_en"]) >= 0.45:
             return c
@@ -567,8 +609,21 @@ def sync_hkjc_history(db: Database, proxy_url: str = "", days: int = 365) -> tup
                 for raw in batch:
                     ko = datetime.fromisoformat(str(raw["kickOffTime"]))
                     trn, ht, at = raw.get("tournament") or {}, raw.get("homeTeam") or {}, raw.get("awayTeam") or {}
+                    if is_women_match(trn.get("name_en"), trn.get("name_ch"), ht.get("name_en"), ht.get("name_ch"), at.get("name_en"), at.get("name_ch")):
+                        continue
                     cands = [w for d in (-1, 0, 1) for w in by_day.get((ko.astimezone(timezone.utc) + timedelta(days=d)).strftime("%Y-%m-%d"), ())]
-                    if hit := match_hkjc_by_schedule({"kickoff_at": ko, "home_name_en": ht.get("name_en"), "away_name_en": at.get("name_en")}, cands, None, None):
+                    if hit := match_hkjc_by_schedule(
+                        {
+                            "kickoff_at": ko,
+                            "tournament_name_en": trn.get("name_en"),
+                            "tournament_name_zh": trn.get("name_ch"),
+                            "home_name_en": ht.get("name_en"),
+                            "home_name_zh": ht.get("name_ch"),
+                            "away_name_en": at.get("name_en"),
+                            "away_name_zh": at.get("name_ch"),
+                        },
+                        cands, None, None,
+                    ):
                         hid, aid, lid = int(hit["home_team_id"]), int(hit["away_team_id"]), int(hit["league_id"])
                         if hid in mapped_teams and aid in mapped_teams and lid in mapped_leagues:
                             continue

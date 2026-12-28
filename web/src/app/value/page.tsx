@@ -1,9 +1,9 @@
 import { ValuePicksView } from "@/components/ValuePicksView";
-import { getValuePicks } from "@/lib/supabase";
+import { getValuePageData } from "@/lib/supabase";
 
 export const revalidate = 300;
 
 export default async function ValuePage() {
-  const picks = await getValuePicks();
-  return <ValuePicksView picks={picks} />;
+  const { picks, championOdds } = await getValuePageData();
+  return <ValuePicksView picks={picks} championOdds={championOdds} />;
 }

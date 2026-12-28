@@ -78,7 +78,7 @@ const DICT = {
   reset1Y: { zh: "1年", en: "1Y" },
   allHistory: { zh: "全部", en: "All" },
   hkjcChampion: { zh: "馬會冠軍盤", en: "HKJC Outrights" },
-  hkjcChampCol: { zh: "馬會冠軍", en: "HKJC Win" },
+  matchPicks: { zh: "賽事推介", en: "Match Picks" },
   simulatedTag: { zh: "已模擬", en: "Sim" },
   notSimulatedTag: { zh: "未模擬", en: "No Sim" },
   impliedProb: { zh: "隱含機率", en: "Implied" },

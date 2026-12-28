@@ -180,11 +180,11 @@ export async function getSimulations(): Promise<SimulationLeague[]> {
   }).sort((a, b) => a.display_order - b.display_order || a.name_en.localeCompare(b.name_en));
 }
 
-export async function getSimulationsPageData(): Promise<{ leagues: SimulationLeague[]; championOdds: ChampionTournament[] }> {
+async function getChampionOdds(sims?: SimulationLeague[]): Promise<ChampionTournament[]> {
   const sb = getSupabase();
-  if (!sb) return { leagues: [], championOdds: [] };
+  if (!sb) return [];
   const [leagues, rawChp] = await Promise.all([
-    getSimulations(),
+    sims ? Promise.resolve(sims) : getSimulations(),
     fetchAll((a, b) =>
       sb.from("hkjc_champion_odds")
         .select("snapshot_date, hkjc_pool_id, hkjc_selection_id, hkjc_tournament_id, hkjc_tournament_code, tournament_name_en, tournament_name_zh, league_id, selection_name_en, selection_name_zh, team_id, selection_status, odds, team:teams(transfermarkt_id), league:leagues(transfermarkt_id)")
@@ -193,7 +193,12 @@ export async function getSimulationsPageData(): Promise<{ leagues: SimulationLea
         .range(a, b)
     ),
   ]);
-  return { leagues, championOdds: buildChampionTournaments(rawChp, leagues) };
+  return buildChampionTournaments(rawChp, leagues);
+}
+
+export async function getValuePageData(): Promise<{ picks: ValuePickItem[]; championOdds: ChampionTournament[] }> {
+  const [picks, championOdds] = await Promise.all([getValuePicks(), getChampionOdds()]);
+  return { picks, championOdds };
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -256,7 +261,7 @@ function buildChampionTournaments(raw: any[], sims: SimulationLeague[]): Champio
       first_date: dates[dates.length - 1], latest_date: dates[0], dates, snapshots,
     });
   }
-  return out.sort((a, b) => b.latest_date.localeCompare(a.latest_date) || Number(a.is_simulated) - Number(b.is_simulated) || a.name_en.localeCompare(b.name_en));
+  return out.sort((a, b) => b.latest_date.localeCompare(a.latest_date) || Number(b.is_simulated) - Number(a.is_simulated) || a.name_en.localeCompare(b.name_en));
 }
 
 export async function getTeamDetail(teamId: number): Promise<TeamDetailData | null> {
