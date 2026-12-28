@@ -4,6 +4,7 @@ import argparse
 import logging
 import sys
 
+from football.alerts import sync_champion_alerts
 from football.config import get_settings
 from football.db import Database
 from football.ingest.footystats import ingest_footystats
@@ -11,7 +12,7 @@ from football.ingest.hkjc import ingest_hkjc, sync_hkjc_history
 from football.ingest.wikidata import enrich_from_wikidata
 from football.runner import run_backfill_calibration, run_calibrate, run_simulate, run_solve, run_tune
 
-COMMANDS = ("ingest", "enrich", "solve", "simulate", "calibrate", "tune", "sync-hkjc-history", "backfill-calibration", "run-all")
+COMMANDS = ("ingest", "enrich", "solve", "simulate", "calibrate", "tune", "sync-hkjc-history", "backfill-calibration", "check-alerts", "run-all")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -51,6 +52,13 @@ def main(argv: list[str] | None = None) -> int:
             sync_hkjc_history(db, s.hkjc_proxy_url)
         if args.command == "backfill-calibration":
             run_backfill_calibration(db)
+        if args.command in ("check-alerts", "run-all"):
+            try:
+                sync_champion_alerts(db, s.github_token, s.github_repository)
+            except Exception as exc:
+                if args.command == "check-alerts":
+                    raise
+                logging.warning("Champion alert sync skipped: %s", exc)
     return 0
 
 

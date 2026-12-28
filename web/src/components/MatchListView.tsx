@@ -2,8 +2,8 @@
 
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { EmptyState, LeagueLogo, ProbBar, Tabs, TeamLink, formatTime, matchOutcome } from "@/components/Ui";
-import { useApp, type DictKey } from "@/lib/i18n";
+import { EmptyState, LeagueLogo, ProbBar, Tabs, TeamLink, formatTargetLabel, formatTime, matchOutcome, pillCls } from "@/components/Ui";
+import { useApp } from "@/lib/i18n";
 import type { MatchItem, ScenarioProbs, TeamRef } from "@/lib/supabase";
 
 const isCoreLeague = (l: MatchItem["league"]) =>
@@ -35,23 +35,6 @@ function getSpotlightRows(m: MatchItem): TeamScenarioRow[] {
   return rows;
 }
 
-function formatTargetLabel(target: string, t: (k: DictKey) => string): string {
-  if (target === "title" || target === "winner") return t("champ");
-  if (target.startsWith("top:")) return `${t("topZone")}${target.slice(4)}`;
-  const map: Record<string, DictKey> = {
-    promoted: "promoted",
-    playoff: "playoff",
-    rel_playoff: "relPlayoff",
-    relegation: "relegation",
-    r32: "roundR32",
-    r16: "roundR16",
-    qf: "roundQF",
-    sf: "roundSF",
-    final: "roundFinal",
-  };
-  return map[target] ? t(map[target]) : target.toUpperCase();
-}
-
 const fmtPct = (p: number) => `${Math.round(p * 100)}%`;
 
 function scenarioCellCls(val: number, base: number, isNegative: boolean): string {
@@ -68,13 +51,6 @@ function dramaBadgeCls(score: number): string {
   if (score >= 15) return "bg-amber-500/15 text-amber-700 ring-1 ring-amber-500/30 dark:text-amber-300";
   return "bg-sky-500/15 text-sky-700 ring-1 ring-sky-500/30 dark:text-sky-300";
 }
-
-const pillCls = (active: boolean) =>
-  `flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
-    active
-      ? "border-slate-900 bg-slate-900 text-white dark:border-white dark:bg-white dark:text-slate-950"
-      : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
-  }`;
 
 export function MatchListView({
   mode, matches, startDate, endDate, initialView = "all",
@@ -100,14 +76,20 @@ export function MatchListView({
     }
   };
 
-  const { grouped, hiddenCount } = useMemo(() => {
+  const filteredMatches = useMemo(() => {
     const q = query.trim().toLowerCase();
+    return matches.filter((m) => {
+      if (typeFilter !== "all" && m.league.type !== typeFilter) return false;
+      return !q || `${m.home.name_en} ${m.home.name_zh ?? ""} ${m.away.name_en} ${m.away.name_zh ?? ""} ${m.league.name_en} ${m.league.name_zh ?? ""}`.toLowerCase().includes(q);
+    });
+  }, [matches, typeFilter, query]);
+
+  const { grouped, hiddenCount } = useMemo(() => {
+    const hasQuery = query.trim().length > 0;
     const map = new Map<number, { league: MatchItem["league"]; items: MatchItem[] }>();
     let hidden = 0;
-    for (const m of matches) {
-      if (typeFilter !== "all" && m.league.type !== typeFilter) continue;
-      if (q && !`${m.home.name_en} ${m.home.name_zh ?? ""} ${m.away.name_en} ${m.away.name_zh ?? ""} ${m.league.name_en} ${m.league.name_zh ?? ""}`.toLowerCase().includes(q)) continue;
-      if (!showOther && !q && !isCoreLeague(m.league)) {
+    for (const m of filteredMatches) {
+      if (!showOther && !hasQuery && !isCoreLeague(m.league)) {
         hidden++;
         continue;
       }
@@ -119,20 +101,17 @@ export function MatchListView({
       (a, b) => Number(isCoreLeague(b.league)) - Number(isCoreLeague(a.league)) || a.league.display_order - b.league.display_order || a.league.name_en.localeCompare(b.league.name_en)
     );
     return { grouped: list, hiddenCount: hidden };
-  }, [matches, typeFilter, query, showOther]);
+  }, [filteredMatches, query, showOther]);
 
   const { spotlightAll, spotlightLeagues } = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    if (mode !== "upcoming") return { spotlightAll: [], spotlightLeagues: [] };
     const items: Array<{ match: MatchItem; rows: TeamScenarioRow[]; maxDrama: number }> = [];
     const lgMap = new Map<number, { league: MatchItem["league"]; count: number }>();
 
-    for (const m of matches) {
-      if (typeFilter !== "all" && m.league.type !== typeFilter) continue;
-      if (q && !`${m.home.name_en} ${m.home.name_zh ?? ""} ${m.away.name_en} ${m.away.name_zh ?? ""} ${m.league.name_en} ${m.league.name_zh ?? ""}`.toLowerCase().includes(q)) continue;
+    for (const m of filteredMatches) {
       const rows = getSpotlightRows(m);
       if (rows.length === 0) continue;
-      const maxDrama = Math.max(...rows.map((r) => r.drama));
-      items.push({ match: m, rows, maxDrama });
+      items.push({ match: m, rows, maxDrama: Math.max(...rows.map((r) => r.drama)) });
       const entry = lgMap.get(m.league.id) ?? { league: m.league, count: 0 };
       entry.count++;
       lgMap.set(m.league.id, entry);
@@ -143,7 +122,7 @@ export function MatchListView({
       (a, b) => a.league.display_order - b.league.display_order || a.league.name_en.localeCompare(b.league.name_en)
     );
     return { spotlightAll: items, spotlightLeagues: leagues };
-  }, [matches, typeFilter, query]);
+  }, [mode, filteredMatches]);
 
   const activeSpotlightLeague = spotlightLeague !== 0 && spotlightLeagues.some((l) => l.league.id === spotlightLeague) ? spotlightLeague : 0;
   const spotlightFiltered = useMemo(

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { useApp } from "@/lib/i18n";
+import { useApp, type DictKey } from "@/lib/i18n";
 import type { TeamRef } from "@/lib/supabase";
 
 export function TeamLink({ team, size = 22, reverse = false, className = "" }: { team: TeamRef; size?: number; reverse?: boolean; className?: string }) {
@@ -20,6 +20,64 @@ export const expGoalRate = (logVal: number, avgGoal = 0.3) => Math.exp(avgGoal +
 
 export const matchOutcome = (hg: number | null, ag: number | null): "H" | "D" | "A" | null =>
   hg == null || ag == null ? null : hg > ag ? "H" : hg < ag ? "A" : "D";
+
+export const pillCls = (active: boolean) =>
+  `flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+    active
+      ? "border-slate-900 bg-slate-900 text-white dark:border-white dark:bg-white dark:text-slate-950"
+      : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
+  }`;
+
+const TARGET_LABEL_KEYS: Record<string, DictKey> = {
+  title: "champ",
+  winner: "champ",
+  promoted: "promoted",
+  playoff: "playoff",
+  rel_playoff: "relPlayoff",
+  relegation: "relegation",
+  r32: "roundR32",
+  r16: "roundR16",
+  qf: "roundQF",
+  sf: "roundSF",
+  final: "roundFinal",
+};
+
+export function formatTargetLabel(target: string, t: (k: DictKey) => string): string {
+  if (target.startsWith("top:")) return `${t("topZone")}${target.slice(4)}`;
+  return TARGET_LABEL_KEYS[target] ? t(TARGET_LABEL_KEYS[target]) : target.toUpperCase();
+}
+
+export function SortTh({
+  label,
+  active,
+  desc,
+  align = "right",
+  className = "",
+  onClick,
+}: {
+  label: string;
+  active: boolean;
+  desc: boolean;
+  align?: "left" | "right";
+  className?: string;
+  onClick: () => void;
+}) {
+  return (
+    <th
+      onClick={onClick}
+      className={`cursor-pointer select-none whitespace-nowrap py-2.5 transition hover:text-slate-900 dark:hover:text-white ${
+        align === "right" ? "text-right" : "text-left"
+      } ${active ? "text-slate-900 dark:text-white" : ""} ${className}`}
+    >
+      <span className={`inline-flex items-center gap-1 ${align === "right" ? "justify-end" : "justify-start"}`}>
+        <span>{label}</span>
+        <span className={`text-[10px] ${active ? "opacity-100" : "opacity-35"}`}>
+          {active ? (desc ? "▼" : "▲") : "⇅"}
+        </span>
+      </span>
+    </th>
+  );
+}
 
 export function Tabs<T extends string>({
   options,

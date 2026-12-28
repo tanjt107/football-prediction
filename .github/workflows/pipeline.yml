@@ -10,7 +10,7 @@ on:
         description: Pipeline command
         type: choice
         default: run-all
-        options: [run-all, ingest, enrich, solve, simulate, calibrate, sync-hkjc-history, backfill-calibration]
+        options: [run-all, ingest, enrich, solve, simulate, calibrate, sync-hkjc-history, backfill-calibration, check-alerts]
       team_type:
         description: Team type
         type: choice
@@ -23,6 +23,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 concurrency:
   group: football-pipeline
@@ -36,6 +37,8 @@ jobs:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       FOOTYSTATS_API_KEY: ${{ secrets.FOOTYSTATS_API_KEY }}
       HKJC_PROXY_URL: ${{ vars.HKJC_PROXY_URL }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GITHUB_REPOSITORY: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

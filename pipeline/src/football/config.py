@@ -22,7 +22,7 @@ class ModelParams(BaseModel):
 class CupSimConfig(BaseModel):
     group_stage: str | None = None
     knockout_stages: list[str] | None = None
-    format: Literal["swiss", "split_zones", "groups"] | None = None
+    format: Literal["swiss", "split_zones", "groups", "knockout"] | None = None
     qualify_per_group: int | None = None
     two_legs_rounds: list[str] | None = None
     neutral_rounds: list[str] | None = None
@@ -82,6 +82,12 @@ CUP_SIM_DEFAULTS: dict[str, dict[str, Any]] = {
     "Asia AFC Cup": {
         "format": "groups",
         "two_legs_rounds": ["r16", "qf", "sf"],
+        "neutral_rounds": ["final"],
+    },
+    "England League Cup": {
+        "format": "knockout",
+        "knockout_stages": ["3rd Round", "8th Finals", "Quarter-finals", "Semi-finals", "Final"],
+        "two_legs_rounds": ["sf"],
         "neutral_rounds": ["final"],
     },
     "International UEFA Nations League": {
@@ -144,6 +150,8 @@ class Settings(BaseSettings):
     database_url: str = ""
     footystats_api_key: str = ""
     hkjc_proxy_url: str = ""
+    github_token: str = ""
+    github_repository: str = ""
     num_simulations: int = 10_000
 
 

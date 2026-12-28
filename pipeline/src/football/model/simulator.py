@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Sequence
+from typing import Callable, Sequence
 
 import numpy as np
 
@@ -143,6 +143,39 @@ def _compute_team_impact(
     return best
 
 
+def _rank_order(ranks: np.ndarray, ids: Sequence[int]) -> np.ndarray:
+    ord_ids = np.empty_like(ranks)
+    ord_ids[ranks, np.arange(ranks.shape[1])] = np.asarray(ids, dtype=np.int64)[:, None]
+    return ord_ids
+
+
+def _resolve_match_goals(
+    m: SimMatch, team_map: dict[int, SimTeam], avg_goal: float, home_adv: float, rho: float,
+    n_sims: int, rng: np.random.Generator, outcomes_out: list[tuple[SimMatch, np.ndarray]] | None,
+) -> tuple[int | np.ndarray, int | np.ndarray]:
+    if m.home_goals is not None and m.away_goals is not None:
+        return m.home_goals, m.away_goals
+    ht, at = team_map[m.home_id], team_map[m.away_id]
+    he, ae = expected_goals(avg_goal, home_adv, ht.offence, ht.defence, at.offence, at.defence, m.is_neutral)
+    hg, ag = sample_scorelines(he, ae, rho, n_sims, rng)
+    if outcomes_out is not None and m.match_id is not None:
+        outcomes_out.append((m, np.where(hg > ag, 1, np.where(hg == ag, 0, -1)).astype(np.int8)))
+    return hg, ag
+
+
+def _append_match_importance(
+    importance_out: list[SimMatchImportance],
+    outcomes: Sequence[tuple[SimMatch, np.ndarray]],
+    get_targets: Callable[[int], Sequence[tuple[str, np.ndarray, int]]],
+) -> None:
+    for m, out in outcomes:
+        assert m.match_id is not None
+        h_imp = _compute_team_impact(out, True, get_targets(m.home_id))
+        a_imp = _compute_team_impact(out, False, get_targets(m.away_id))
+        max_d = max(h_imp.drama if h_imp else 0.0, a_imp.drama if a_imp else 0.0)
+        importance_out.append(SimMatchImportance(m.match_id, max_d, h_imp, a_imp))
+
+
 def _simulate_table(
     ordered_ids: Sequence[int], team_map: dict[int, SimTeam], matches: Sequence[SimMatch],
     avg_goal: float, home_adv: float, rho: float, n_sims: int, rng: np.random.Generator,
@@ -157,14 +190,7 @@ def _simulate_table(
     for m in matches:
         if m.home_id not in team_idx or m.away_id not in team_idx:
             continue
-        if m.home_goals is not None and m.away_goals is not None:
-            hg, ag = m.home_goals, m.away_goals
-        else:
-            ht, at = team_map[m.home_id], team_map[m.away_id]
-            he, ae = expected_goals(avg_goal, home_adv, ht.offence, ht.defence, at.offence, at.defence, m.is_neutral)
-            hg, ag = sample_scorelines(he, ae, rho, n_sims, rng)
-            if outcomes_out is not None and m.match_id is not None:
-                outcomes_out.append((m, np.where(hg > ag, 1, np.where(hg == ag, 0, -1)).astype(np.int8)))
+        hg, ag = _resolve_match_goals(m, team_map, avg_goal, home_adv, rho, n_sims, rng, outcomes_out)
         _apply_match_results(pts, gd, gf, team_idx[m.home_id], team_idx[m.away_id], hg, ag)
     return pts, gd, gf
 
@@ -217,14 +243,7 @@ def _simulate_fixed_tie(
 ) -> np.ndarray:
     ga, gb = np.zeros(n_sims, dtype=np.int32), np.zeros(n_sims, dtype=np.int32)
     for leg in legs:
-        if leg.home_goals is not None and leg.away_goals is not None:
-            hg, ag = leg.home_goals, leg.away_goals
-        else:
-            ht, at = team_map[leg.home_id], team_map[leg.away_id]
-            he, ae = expected_goals(avg_goal, home_adv, ht.offence, ht.defence, at.offence, at.defence, leg.is_neutral)
-            hg, ag = sample_scorelines(he, ae, rho, n_sims, rng)
-            if outcomes_out is not None and leg.match_id is not None:
-                outcomes_out.append((leg, np.where(hg > ag, 1, np.where(hg == ag, 0, -1)).astype(np.int8)))
+        hg, ag = _resolve_match_goals(leg, team_map, avg_goal, home_adv, rho, n_sims, rng, outcomes_out)
         if leg.home_id == id_a:
             ga += hg
             gb += ag
@@ -236,14 +255,14 @@ def _simulate_fixed_tie(
 
 def _run_knockout(
     seeds: list[np.ndarray], team_map: dict[int, SimTeam], avg_goal: float, home_adv: float, rho: float,
-    rng: np.random.Generator, round_names: Sequence[str] | None = None,
+    rng: np.random.Generator,
     two_legs_rounds: set[str] | None = None, neutral_rounds: set[str] | None = None,
     round_arrays_out: dict[str, list[np.ndarray]] | None = None,
 ) -> tuple[list[str], dict[int, dict[str, float]]]:
     default_names = {32: "r32", 16: "r16", 8: "qf", 4: "sf", 2: "final"}
-    cols, probs, cur, r_idx = [], {tid: {} for tid in team_map}, seeds, 0
+    cols, probs, cur = [], {tid: {} for tid in team_map}, seeds
     while len(cur) >= 2:
-        r_name = round_names[r_idx] if round_names else default_names.get(len(cur), f"r{len(cur)}")
+        r_name = default_names.get(len(cur), f"r{len(cur)}")
         cols.append(r_name)
         is_final = len(cur) == 2
         two_legs = (r_name in two_legs_rounds) if two_legs_rounds is not None else (not is_final)
@@ -256,7 +275,7 @@ def _run_knockout(
             if round_arrays_out is not None:
                 round_arrays_out.setdefault(r_name, []).extend((ta, tb))
             nxt.append(_simulate_knockout_tie(ta, tb, team_map, avg_goal, home_adv, rho, two_legs, is_neutral, rng))
-        cur, r_idx = nxt, r_idx + 1
+        cur = nxt
     cols.append("winner")
     _add_round_probs(probs, cur[0], "winner", len(cur[0]))
     if round_arrays_out is not None:
@@ -317,8 +336,7 @@ def simulate_league(
             pos_probs[gi] = {f"_{p + 1}": round(v, 4) for p in range(m) if (v := float(np.mean(ranks[li] == p))) > 0}
         po_arrays: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
         if promo_playoff == "efl6" and m >= 8:
-            ord_ids = np.empty_like(ranks)
-            ord_ids[ranks, np.arange(n_sims)] = np.array([ordered[i] for i in bucket], dtype=np.int64)[:, None]
+            ord_ids = _rank_order(ranks, [ordered[i] for i in bucket])
             w58 = _simulate_knockout_tie(ord_ids[4], ord_ids[7], team_map, avg_goal, home_adv, rho, False, False, rng)
             w67 = _simulate_knockout_tie(ord_ids[5], ord_ids[6], team_map, avg_goal, home_adv, rho, False, False, rng)
             sf1 = _simulate_knockout_tie(ord_ids[2], w67, team_map, avg_goal, home_adv, rho, True, False, rng)
@@ -345,12 +363,7 @@ def simulate_league(
                 team_targets[tid] = t_list
 
     if importance_out is not None and match_outcomes:
-        for m, out in match_outcomes:
-            assert m.match_id is not None
-            h_imp = _compute_team_impact(out, True, team_targets.get(m.home_id, ()))
-            a_imp = _compute_team_impact(out, False, team_targets.get(m.away_id, ()))
-            max_d = max(h_imp.drama if h_imp else 0.0, a_imp.drama if a_imp else 0.0)
-            importance_out.append(SimMatchImportance(m.match_id, max_d, h_imp, a_imp))
+        _append_match_importance(importance_out, match_outcomes, lambda tid: team_targets.get(tid, ()))
 
     return [
         SimTeamOutput(
@@ -359,15 +372,6 @@ def simulate_league(
         )
         for i, t in enumerate(teams)
     ]
-
-
-def simulate_knockout_bracket(
-    teams: Sequence[SimTeam], initial_pairs: Sequence[tuple[int, int]], round_names: Sequence[str],
-    avg_goal: float, home_adv: float, rho: float, two_legs_rounds: set[str] | None = None, n_sims: int = 10_000, seed: int = 42,
-) -> dict[int, dict[str, float]]:
-    seeds = [np.full(n_sims, tid, dtype=np.int64) for pair in initial_pairs for tid in pair]
-    _, probs = _run_knockout(seeds, {t.team_id: t for t in teams}, avg_goal, home_adv, rho, np.random.default_rng(seed), round_names, two_legs_rounds or set())
-    return probs
 
 
 _ROUND_ALIASES: dict[str, str] = {
@@ -410,7 +414,7 @@ def simulate_cup(
     rng = np.random.default_rng(seed)
     team_map = {t.team_id: t for t in teams}
     ordered = [tid for _, tids in groups_map for tid in tids if tid in team_map]
-    if len(ordered) < 4:
+    if len(ordered) < (2 if cup_format == "knockout" else 4):
         return [], []
     team_idx = {tid: i for i, tid in enumerate(ordered)}
     stage_outcomes: list[tuple[SimMatch, np.ndarray]] | None = [] if importance_out is not None else None
@@ -427,9 +431,7 @@ def simulate_cup(
         if importance_out is not None:
             for li, gi in enumerate(idxs):
                 team_rank_in_group[ordered[gi]] = ranks[li]
-        ord_pos = np.empty_like(ranks)
-        ord_pos[ranks, np.arange(n_sims)] = np.array([ordered[i] for i in idxs], dtype=np.int64)[:, None]
-        group_orders.append(ord_pos)
+        group_orders.append(_rank_order(ranks, [ordered[i] for i in idxs]))
 
     if cup_format:
         fmt = cup_format
@@ -462,9 +464,11 @@ def simulate_cup(
     round_arrays: dict[str, list[np.ndarray]] | None = {} if importance_out is not None else None
     using_ko_ties = bool(ties and (len(ties) & (len(ties) - 1) == 0))
 
+    is_swiss = fmt == "swiss" and len(group_orders) == 1 and group_orders[0].shape[0] >= 24
+
     if using_ko_ties:
         r_label = (ko_round_name or "").lower()
-        is_swiss_po = len(ties) == 8 and ("play-off" in r_label or "playoff" in r_label) and fmt == "swiss" and len(group_orders) == 1 and group_orders[0].shape[0] >= 24
+        is_swiss_po = len(ties) == 8 and ("play-off" in r_label or "playoff" in r_label) and is_swiss
         cur_col = "playoff" if is_swiss_po else {16: "r32", 8: "r16", 4: "qf", 2: "sf", 1: "final"}.get(len(ties), f"r{len(ties) * 2}")
         if ko_bracket and (br_pairs := ko_bracket.get(cur_col)):
             want = [(min(a, b), max(a, b)) for a, b in br_pairs]
@@ -478,7 +482,7 @@ def simulate_cup(
             winners.append(_simulate_fixed_tie(a, b, legs, team_map, avg_goal, home_adv, rho, n_sims, rng, outcomes_out=ko_outcomes))
         seeds = _swiss_r16_seeds(group_orders[0], winners) if is_swiss_po else winners
         ko_cols, ko_probs = _run_knockout(seeds, team_map, avg_goal, home_adv, rho, rng, two_legs_rounds=two_legs_set, neutral_rounds=neutral_set, round_arrays_out=round_arrays)
-    elif fmt == "swiss" and len(group_orders) == 1 and group_orders[0].shape[0] >= 24:
+    elif is_swiss:
         ord0, extra_cols = group_orders[0], ["playoff"]
         po_two_legs = ("playoff" in two_legs_set) if two_legs_set is not None else True
         po_neutral = ("playoff" in neutral_set) if neutral_set is not None else False
@@ -500,6 +504,8 @@ def simulate_cup(
             (e_qf if idx < 4 else w_qf).append(_simulate_knockout_tie(ta, tb, team_map, avg_goal, home_adv, rho, r16_two_legs, r16_neutral, rng))
         seeds = [x for pair in zip(e_qf, w_qf) for x in pair]
         ko_cols, ko_probs = _run_knockout(seeds, team_map, avg_goal, home_adv, rho, rng, two_legs_rounds=two_legs_set, neutral_rounds=neutral_set, round_arrays_out=round_arrays)
+    elif fmt == "knockout":
+        return [], []
     else:
         default_k = 2 if all(g.shape[0] >= 2 for g in group_orders) else 1
         top_k = min(qualify_per_group if qualify_per_group is not None else default_k, min(g.shape[0] for g in group_orders))
@@ -532,12 +538,7 @@ def simulate_cup(
                 target_cache[tid] = t_list
                 return t_list
 
-            for m, out in active_outcomes:
-                assert m.match_id is not None
-                h_imp = _compute_team_impact(out, True, _cup_targets(m.home_id))
-                a_imp = _compute_team_impact(out, False, _cup_targets(m.away_id))
-                max_d = max(h_imp.drama if h_imp else 0.0, a_imp.drama if a_imp else 0.0)
-                importance_out.append(SimMatchImportance(m.match_id, max_d, h_imp, a_imp))
+            _append_match_importance(importance_out, active_outcomes, _cup_targets)
 
     group_by_tid = {tid: gname for gname, tids in groups_map for tid in tids} if len(groups_map) > 1 else {}
     return extra_cols + ko_cols, [

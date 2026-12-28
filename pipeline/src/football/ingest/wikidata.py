@@ -88,6 +88,34 @@ def lookup_wikidata(
     return None, None
 
 
+def _enrich_batch(
+    db: Database,
+    wd: httpx.Client,
+    state: dict[str, bool],
+    table: str,
+    rows: list[dict[str, Any]],
+    *,
+    name_key: str,
+    kind_key: str | None = None,
+    int_tm_id: bool = False,
+) -> int:
+    updates = []
+    for r in rows:
+        if state["throttled"]:
+            break
+        known = str(r["transfermarkt_id"]) if r["transfermarkt_id"] else None
+        hit = lookup_wikidata(wd, r[name_key], r["country"] or "", r[kind_key] if kind_key else "League", state, known)
+        if hit is not None:
+            tm_val = (int(hit[0]) if hit[0] and hit[0].isdigit() else None) if int_tm_id else hit[0]
+            updates.append((tm_val, hit[1], int(r["id"])))
+    if updates:
+        db.executemany(
+            f"update public.{table} set transfermarkt_id = coalesce(transfermarkt_id, %s), name_zh = coalesce(name_zh, %s), ai_verified_at = now() where id = %s",
+            updates,
+        )
+    return len(updates)
+
+
 def enrich_from_wikidata(db: Database, limit: int = 50) -> tuple[int, int]:
     # Normalize any previously stored Simplified Chinese / "足球俱樂部" suffixes on non-HKJC teams
     dirty = db.fetch_all("select id, name_zh from public.teams where hkjc_id is null and name_zh is not null")
@@ -107,7 +135,6 @@ def enrich_from_wikidata(db: Database, limit: int = 50) -> tuple[int, int]:
         """
     )
     state = {"throttled": False}
-    lg_done, tm_done = 0, 0
     with httpx.Client(headers=_HEADERS, timeout=8.0) as wd:
         leagues = db.fetch_all(
             """
@@ -120,19 +147,7 @@ def enrich_from_wikidata(db: Database, limit: int = 50) -> tuple[int, int]:
             """,
             (limit,),
         )
-        lg_rows = []
-        for lg in leagues:
-            if state["throttled"]:
-                break
-            hit = lookup_wikidata(wd, lg["footystats_name"], lg["country"] or "", "League", state, lg["transfermarkt_id"])
-            if hit is not None:
-                lg_rows.append((hit[0], hit[1], int(lg["id"])))
-        if lg_rows:
-            db.executemany(
-                "update public.leagues set transfermarkt_id = coalesce(transfermarkt_id, %s), name_zh = coalesce(name_zh, %s), ai_verified_at = now() where id = %s",
-                lg_rows,
-            )
-            lg_done = len(lg_rows)
+        lg_done = _enrich_batch(db, wd, state, "leagues", leagues, name_key="footystats_name")
 
         teams = db.fetch_all(
             """
@@ -149,21 +164,7 @@ def enrich_from_wikidata(db: Database, limit: int = 50) -> tuple[int, int]:
             """,
             (limit,),
         )
-        tm_rows = []
-        for t in teams:
-            if state["throttled"]:
-                break
-            known = str(t["transfermarkt_id"]) if t["transfermarkt_id"] else None
-            hit = lookup_wikidata(wd, t["name_en"], t["country"] or "", t["type"], state, known)
-            if hit is not None:
-                tm_int = int(hit[0]) if hit[0] and hit[0].isdigit() else None
-                tm_rows.append((tm_int, hit[1], int(t["id"])))
-        if tm_rows:
-            db.executemany(
-                "update public.teams set transfermarkt_id = coalesce(transfermarkt_id, %s), name_zh = coalesce(name_zh, %s), ai_verified_at = now() where id = %s",
-                tm_rows,
-            )
-            tm_done = len(tm_rows)
+        tm_done = _enrich_batch(db, wd, state, "teams", teams, name_key="name_en", kind_key="type", int_tm_id=True)
 
     logging.info("Wikidata enriched: %d leagues, %d teams (throttled=%s)", lg_done, tm_done, state["throttled"])
     return lg_done, tm_done

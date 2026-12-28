@@ -12,7 +12,7 @@ from football.model.calibration import evaluate_predictions
 from football.model.probs import expected_goals, kelly_fraction, match_outcome, match_probs
 from football.model.simulator import SimMatch, SimMatchImportance, SimTeam, normalize_round_key, simulate_cup, simulate_league
 from football.model.solver import MatchInput, TeamInput, fit_dixon_coles
-from football.model.tune import tune_hyperparameters
+from football.model.tune import iter_walk_forward, tune_hyperparameters
 
 TeamType = Literal["Club", "International"]
 
@@ -213,9 +213,35 @@ def run_solve(db: Database, team_type: TeamType) -> None:
     logging.info("Solved %s: run=%d teams=%d rho=%.4f preds=%d picks=%d", team_type, run_id, len(res.teams), res.rho, len(preds) // 2, len(picks))
 
 
+def _find_ko_stage(
+    stages: list[dict[str, Any]], m_rows: list[dict[str, Any]], knockout_stages: list[str] | None,
+) -> tuple[list[SimMatch], str] | None:
+    if knockout_stages:
+        by_name = {str(st.get("round") or "").strip().lower(): st for st in stages if st.get("round_id")}
+        candidates = [by_name[k] for nm in reversed(knockout_stages) if (k := nm.strip().lower()) in by_name]
+    else:
+        candidates = [
+            st for st in reversed(stages)
+            if st.get("round_id") and not any(x in str(st.get("round") or "").lower() for x in ("3rd place", "third place"))
+        ]
+    for st in candidates:
+        rid = int(st["round_id"])
+        if cand := [_to_sim_match(m) for m in m_rows if m["round_id"] is not None and int(m["round_id"]) == rid]:
+            return cand, str(st.get("round") or "")
+    return None
+
+
 def _select_cup_stages(
     stages: list[dict[str, Any]], m_rows: list[dict[str, Any]], cfg: CupSimConfig,
 ) -> tuple[list[tuple[str, list[int]]], list[SimMatch], list[SimMatch] | None, str | None] | None:
+    if cfg.format == "knockout":
+        found = _find_ko_stage(stages, m_rows, cfg.knockout_stages)
+        if not found:
+            return None
+        cand, ko_name = found
+        ko_tids = list(dict.fromkeys(tid for m in cand for tid in (m.home_id, m.away_id)))
+        return [("Knockout", ko_tids)], [], cand, ko_name
+
     target_group = cfg.group_stage.strip().lower() if cfg.group_stage else None
     stage_idx, stage = next(
         (
@@ -235,21 +261,8 @@ def _select_cup_stages(
         else [("League", [int(x) for x in stage["teams"]])]
     )
     stage_ms = [_to_sim_match(m) for m in m_rows if m["round_id"] is None or int(m["round_id"]) == int(stage["round_id"])]
-
-    ko_ms, ko_name = None, None
-    if cfg.knockout_stages:
-        by_name = {str(st.get("round") or "").strip().lower(): st for st in stages if st.get("round_id")}
-        ko_candidates = [by_name[nm.strip().lower()] for nm in reversed(cfg.knockout_stages) if nm.strip().lower() in by_name]
-    else:
-        ko_candidates = [
-            st for st in reversed(stages[stage_idx + 1 :])
-            if st.get("round_id") and "3rd place" not in str(st.get("round") or "").lower() and "third place" not in str(st.get("round") or "").lower()
-        ]
-    for post_st in ko_candidates:
-        rid = int(post_st["round_id"])
-        if cand := [_to_sim_match(m) for m in m_rows if m["round_id"] is not None and int(m["round_id"]) == rid]:
-            ko_ms, ko_name = cand, str(post_st.get("round") or "")
-            break
+    found = _find_ko_stage(stages if cfg.knockout_stages else stages[stage_idx + 1 :], m_rows, cfg.knockout_stages)
+    ko_ms, ko_name = found if found else (None, None)
     return groups_map, stage_ms, ko_ms, ko_name
 
 
@@ -292,10 +305,14 @@ def run_simulate(db: Database, n_sims: int = 10_000) -> None:
         )
         """
     )
+    latest_runs: dict[str, dict[str, Any] | None] = {}
     for lg in db.fetch_all(
         "select id, footystats_name, type, division, is_league, latest_season_id, sim_config, stage_tables from public.leagues where is_simulate and season_status != 'Completed' and latest_season_id is not null"
     ):
-        run = db.fetch_one("select id, rho from public.solver_runs where team_type = %s order by as_of desc limit 1", (lg["type"],))
+        ltype = str(lg["type"])
+        if ltype not in latest_runs:
+            latest_runs[ltype] = db.fetch_one("select id, rho from public.solver_runs where team_type = %s order by as_of desc limit 1", (ltype,))
+        run = latest_runs[ltype]
         lr = run and db.fetch_one("select avg_goal, home_adv from public.league_ratings where run_id = %s and division = %s", (run["id"], lg["division"]))
         if not lr:
             continue
@@ -462,12 +479,9 @@ def run_backfill_calibration(db: Database, months: int = 36) -> None:
         min_tm, min_br = SOLVER_THRESHOLDS[team_type]
         rated_ids = {str(r["solver_id"]) for r in db.fetch_all("select distinct solver_id from public.teams where type = %s and in_team_rating", (team_type,))}
         existing_dates = [r["as_of"] for r in db.fetch_all("select as_of from public.solver_runs where team_type = %s", (team_type,))]
-        for c in cutoffs:
-            train = [m for m in matches if m.kickoff_at < c]
-            val = [m for m in matches if c <= m.kickoff_at < c + timedelta(days=30)]
-            if len(train) < 30 or not val:
-                continue
-            fit = fit_dixon_coles(train, teams, as_of=c, params=params, min_team_matches=min_tm, min_league_bridges=min_br)
+        for c, fit, scored in iter_walk_forward(
+            matches, teams, cutoffs, params, min_train=30, min_team_matches=min_tm, min_league_bridges=min_br,
+        ):
             if not any(abs((d - c).total_seconds()) < 15 * 86400 for d in existing_dates):
                 run_id = int(
                     db.fetch_one(
@@ -483,12 +497,7 @@ def run_backfill_calibration(db: Database, months: int = 36) -> None:
                     [(run_id, t.id, team_type, t.offence, t.defence, t.rating, t.rating_linear, rank_map.get(t.id)) for t in snap],
                 )
                 existing_dates.append(c)
-            lg_map, tm_map = {lg.division: lg for lg in fit.leagues}, {t.id: t for t in fit.teams}
-            for m in val:
-                if not ((lg := lg_map.get(m.division)) and (ht := tm_map.get(m.home_id)) and (at := tm_map.get(m.away_id))):
-                    continue
-                he, ae = expected_goals(lg.avg_goal, lg.home_adv, ht.offence, ht.defence, at.offence, at.defence, m.is_neutral)
-                ph, pd, pa = match_probs(he, ae, "0", fit.rho)
+            for m, he, ae, (ph, pd, pa) in scored:
                 samples.append((m.kickoff_at, [ph, pd, pa], match_outcome(m.home_goals, m.away_goals)))
                 preds.append((m.match_id, True, None, round(he, 3), round(ae, 3), round(ph, 4), round(pd, 4), round(pa, 4)))
     _save_calibration(db, samples, now)

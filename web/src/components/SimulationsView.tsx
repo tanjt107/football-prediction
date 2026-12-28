@@ -1,8 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import Link from "next/link";
-import { Crest, EmptyState, LeagueLogo, Tabs, formatTime, heatBg, spiScore } from "@/components/Ui";
+import { EmptyState, LeagueLogo, SortTh, Tabs, TeamLink, formatTargetLabel, formatTime, heatBg, pillCls, spiScore } from "@/components/Ui";
 import { useApp } from "@/lib/i18n";
 import type { SimulationLeague, SimulationRow } from "@/lib/supabase";
 
@@ -11,13 +10,6 @@ const sumPos = (r: SimulationRow, from: number, to: number) => {
   for (let i = from; i <= to; i++) s += r.positions[`_${i}`] ?? 0;
   return s;
 };
-
-const pillCls = (active: boolean) =>
-  `flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-    active
-      ? "border-slate-900 bg-slate-900 text-white dark:border-white dark:bg-white dark:text-slate-950"
-      : "border-slate-200 bg-white text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
-  }`;
 
 export function SimulationsView({ leagues }: { leagues: SimulationLeague[] }) {
   const { t, pickName } = useApp();
@@ -40,8 +32,7 @@ export function SimulationsView({ leagues }: { leagues: SimulationLeague[] }) {
   const probCols = useMemo(() => {
     if (!active) return [];
     if (isCup) {
-      const labels: Record<string, string> = { playoff: "Playoff", r32: "R32", r16: "R16", qf: "QF", sf: "SF", final: "Final", winner: t("champ") };
-      return active.round_columns.map((rc) => ({ key: `r:${rc}`, label: labels[rc] ?? rc.toUpperCase(), get: (r: SimulationRow) => r.rounds[rc] ?? 0, neg: false }));
+      return active.round_columns.map((rc) => ({ key: `r:${rc}`, label: formatTargetLabel(rc, t), get: (r: SimulationRow) => r.rounds[rc] ?? 0, neg: false }));
     }
     const n = active.position_count;
     if (showFull) {
@@ -93,6 +84,7 @@ export function SimulationsView({ leagues }: { leagues: SimulationLeague[] }) {
   };
 
   const showGroupCol = groups.length > 1 && activeGroup === "ALL";
+  const showTableCols = !isCup || active.rows.some((r) => r.expected_points !== 0 || r.expected_gd !== 0);
 
   return (
     <div className="space-y-4">
@@ -134,25 +126,30 @@ export function SimulationsView({ leagues }: { leagues: SimulationLeague[] }) {
             <tr>
               <th className="sticky left-0 bg-slate-50 px-4 py-2.5 dark:bg-slate-900">{t("team")}</th>
               {showGroupCol ? <th className="px-3 py-2.5">{t("region")}</th> : null}
-              <th className="cursor-pointer px-3 py-2.5 text-right" onClick={() => onSort("rating")}>{t("rating")}</th>
-              <th className="cursor-pointer px-3 py-2.5 text-right" onClick={() => onSort("xPts")}>{t("pts")}</th>
-              <th className="cursor-pointer px-3 py-2.5 text-right" onClick={() => onSort("xGD")}>{t("gd")}</th>
-              {probCols.map((c) => <th key={c.key} className="cursor-pointer px-3 py-2.5 text-right" onClick={() => onSort(c.key)}>{c.label}</th>)}
+              <SortTh label={t("rating")} active={sortCol === "rating"} desc={sortDesc} className="px-3" onClick={() => onSort("rating")} />
+              {showTableCols ? (
+                <>
+                  <SortTh label={t("pts")} active={sortCol === "xPts"} desc={sortDesc} className="px-3" onClick={() => onSort("xPts")} />
+                  <SortTh label={t("gd")} active={sortCol === "xGD"} desc={sortDesc} className="px-3" onClick={() => onSort("xGD")} />
+                </>
+              ) : null}
+              {probCols.map((c) => <SortTh key={c.key} label={c.label} active={sortCol === c.key} desc={sortDesc} className="px-3" onClick={() => onSort(c.key)} />)}
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 tabular-nums dark:divide-slate-800/80">
             {rows.map((r) => (
               <tr key={r.team_id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                 <td className="sticky left-0 bg-white px-4 py-2.5 dark:bg-slate-900/95">
-                  <Link href={`/teams/${r.team_id}`} className="flex items-center gap-2 font-medium hover:underline">
-                    <Crest id={r.transfermarkt_id} name={r.name_en} size={20} />
-                    <span className="whitespace-nowrap">{pickName(r.name_en, r.name_zh)}</span>
-                  </Link>
+                  <TeamLink team={{ id: r.team_id, name_en: r.name_en, name_zh: r.name_zh, transfermarkt_id: r.transfermarkt_id }} size={20} />
                 </td>
                 {showGroupCol ? <td className="whitespace-nowrap px-3 py-2.5 text-xs text-slate-500">{r.group ? formatGroup(r.group) : "—"}</td> : null}
                 <td className="px-3 py-2.5 text-right text-sm font-medium text-slate-500">{r.rating_linear != null ? spiScore(r.rating_linear).toFixed(1) : "—"}</td>
-                <td className="px-3 py-2.5 text-right text-sm font-semibold">{r.expected_points.toFixed(1)}</td>
-                <td className="px-3 py-2.5 text-right text-sm text-slate-500">{r.expected_gd >= 0 ? `+${r.expected_gd.toFixed(1)}` : r.expected_gd.toFixed(1)}</td>
+                {showTableCols ? (
+                  <>
+                    <td className="px-3 py-2.5 text-right text-sm font-semibold">{r.expected_points.toFixed(1)}</td>
+                    <td className="px-3 py-2.5 text-right text-sm text-slate-500">{r.expected_gd >= 0 ? `+${r.expected_gd.toFixed(1)}` : r.expected_gd.toFixed(1)}</td>
+                  </>
+                ) : null}
                 {probCols.map((c) => {
                   const p = c.get(r);
                   const bg = c.neg ? (p >= 0.45 ? "bg-rose-500/25 font-semibold text-rose-800 dark:text-rose-200" : p >= 0.15 ? "bg-rose-500/10" : "") : heatBg(p);

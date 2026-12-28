@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 
 from football.config import CupSimConfig
-from football.model.simulator import SimMatch, SimMatchImportance, SimTeam, normalize_round_key, simulate_cup, simulate_knockout_bracket, simulate_league
+from football.model.simulator import SimMatch, SimMatchImportance, SimTeam, normalize_round_key, simulate_cup, simulate_league
 from football.runner import _resolve_cup_bracket, _select_cup_stages
 
 
@@ -49,29 +49,6 @@ def test_split_league_and_group_simulation():
         split_teams, split_matches, avg_goal=0.3, home_adv=0.12, rho=-0.05, n_sims=1000, seed=2, split_size=2
     )
     assert np.isclose(sum(r.positions.get("_1", 0.0) for r in split_res), 1.0, atol=1e-2)
-
-
-def test_knockout_bracket_probabilities():
-    teams = [
-        SimTeam(1, offence=0.7, defence=-0.5),
-        SimTeam(2, offence=-0.3, defence=0.3),
-        SimTeam(3, offence=0.2, defence=-0.1),
-        SimTeam(4, offence=-0.4, defence=0.4),
-    ]
-    rounds = simulate_knockout_bracket(
-        teams,
-        initial_pairs=[(1, 2), (3, 4)],
-        round_names=["semi_finals", "final"],
-        avg_goal=0.3,
-        home_adv=0.12,
-        rho=-0.05,
-        two_legs_rounds={"semi_finals"},
-        n_sims=4000,
-        seed=9,
-    )
-    assert np.isclose(sum(r.get("winner", 0.0) for r in rounds.values()), 1.0, atol=1e-2)
-    assert np.isclose(sum(r.get("final", 0.0) for r in rounds.values()), 2.0, atol=1e-2)
-    assert rounds[1]["winner"] > rounds[2].get("winner", 0.0)
 
 
 def test_simulate_cup_swiss_and_groups():
@@ -299,3 +276,87 @@ def test_cup_match_importance_final_and_two_leg_ko():
     assert by_mid[602].max_drama > 50.0
     assert by_mid[601].max_drama < 15.0
     assert by_mid[602].home is not None and by_mid[602].home.target == "sf"
+
+
+def test_pure_knockout_cup_league_cup_flow():
+    stages = [
+        {"round": "1st Round", "round_id": 10, "teams": [], "groups": []},
+        {"round": "Quarter-finals", "round_id": 20, "teams": [], "groups": []},
+        {"round": "Semi-finals", "round_id": 30, "teams": [], "groups": []},
+        {"round": "Final", "round_id": 40, "teams": [], "groups": []},
+    ]
+    cfg = CupSimConfig(
+        format="knockout",
+        knockout_stages=["3rd Round", "8th Finals", "Quarter-finals", "Semi-finals", "Final"],
+        two_legs_rounds=["sf"],
+        neutral_rounds=["final"],
+    )
+
+    # Before 3rd Round exists -> cleanly skipped
+    early_rows = [{"id": 1, "round_id": 10, "home_team_id": 1, "away_team_id": 2, "home_goals": 1, "away_goals": 0, "is_neutral": True}]
+    assert _select_cup_stages(stages, early_rows, cfg) is None
+
+    # Semi-finals (2 two-legged ties) picked over completed QF
+    sf_rows = [
+        {"id": 100, "round_id": 20, "home_team_id": 1, "away_team_id": 5, "home_goals": 3, "away_goals": 0, "is_neutral": True},
+        {"id": 201, "round_id": 30, "home_team_id": 1, "away_team_id": 2, "home_goals": None, "away_goals": None, "is_neutral": True},
+        {"id": 202, "round_id": 30, "home_team_id": 2, "away_team_id": 1, "home_goals": None, "away_goals": None, "is_neutral": True},
+        {"id": 203, "round_id": 30, "home_team_id": 3, "away_team_id": 4, "home_goals": None, "away_goals": None, "is_neutral": True},
+        {"id": 204, "round_id": 30, "home_team_id": 4, "away_team_id": 3, "home_goals": None, "away_goals": None, "is_neutral": True},
+    ]
+    selected = _select_cup_stages(stages, sf_rows, cfg)
+    assert selected is not None
+    groups_map, stage_ms, ko_ms, ko_name = selected
+    assert stage_ms == []
+    assert ko_name == "Semi-finals" and ko_ms is not None and len(ko_ms) == 4
+    assert groups_map == [("Knockout", [1, 2, 3, 4])]
+
+    teams = [
+        SimTeam(1, offence=0.6, defence=-0.5),
+        SimTeam(2, offence=0.1, defence=0.0),
+        SimTeam(3, offence=0.4, defence=-0.3),
+        SimTeam(4, offence=-0.2, defence=0.2),
+    ]
+    imp: list[SimMatchImportance] = []
+    cols, outs = simulate_cup(
+        teams, stage_ms, groups_map, 0.3, 0.1, -0.05, n_sims=3000, seed=13,
+        ko_matches=ko_ms, ko_round_name=ko_name,
+        cup_format=cfg.format, two_legs_rounds=cfg.two_legs_rounds, neutral_rounds=cfg.neutral_rounds,
+        importance_out=imp,
+    )
+    assert cols == ["sf", "final", "winner"]
+    assert len(outs) == 4
+    assert all(o.group is None and o.projected_points == 0.0 and o.projected_gd == 0.0 for o in outs)
+    assert all(o.rounds.get("sf") == 1.0 for o in outs)
+    assert np.isclose(sum(o.rounds.get("final", 0.0) for o in outs), 2.0, atol=2e-2)
+    assert np.isclose(sum(o.rounds.get("winner", 0.0) for o in outs), 1.0, atol=2e-2)
+    assert len(imp) == 4 and all(r.max_drama > 10.0 and r.home is not None and r.home.target == "final" for r in imp)
+
+    # 2-team Final also works cleanly
+    final_rows = sf_rows + [
+        {"id": 301, "round_id": 40, "home_team_id": 1, "away_team_id": 3, "home_goals": None, "away_goals": None, "is_neutral": True},
+    ]
+    sel_f = _select_cup_stages(stages, final_rows, cfg)
+    assert sel_f is not None
+    f_groups, f_stage, f_ko, f_name = sel_f
+    assert f_name == "Final" and f_groups == [("Knockout", [1, 3])]
+    f_imp: list[SimMatchImportance] = []
+    f_cols, f_outs = simulate_cup(
+        teams, f_stage, f_groups, 0.3, 0.1, -0.05, n_sims=2000, seed=14,
+        ko_matches=f_ko, ko_round_name=f_name,
+        cup_format=cfg.format, two_legs_rounds=cfg.two_legs_rounds, neutral_rounds=cfg.neutral_rounds,
+        importance_out=f_imp,
+    )
+    assert f_cols == ["final", "winner"]
+    assert len(f_outs) == 2
+    assert np.isclose(sum(o.rounds.get("winner", 0.0) for o in f_outs), 1.0, atol=2e-2)
+    assert len(f_imp) == 1 and f_imp[0].max_drama > 50.0
+
+    # Non-power-of-2 ties in knockout mode returns empty instead of falling back to groups
+    bad_ko = [SimMatch(1, 2), SimMatch(3, 4), SimMatch(5, 6)]
+    bad_teams = teams + [SimTeam(5, 0.0, 0.0), SimTeam(6, 0.0, 0.0)]
+    bad_cols, bad_outs = simulate_cup(
+        bad_teams, [], [("Knockout", [1, 2, 3, 4, 5, 6])], 0.3, 0.1, -0.05, n_sims=500,
+        ko_matches=bad_ko, ko_round_name="Weird", cup_format="knockout",
+    )
+    assert bad_cols == [] and bad_outs == []

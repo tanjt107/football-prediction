@@ -22,6 +22,30 @@ def is_women_match(*names: str | None) -> bool:
     return any(n and (_WOMEN_EN_RE.search(n) or _WOMEN_ZH_RE.search(n)) for n in names)
 
 
+def _is_women_entry(m: dict[str, Any]) -> bool:
+    return is_women_match(
+        m.get("tournament_name_en"), m.get("tournament_name_zh"),
+        m.get("home_name_en"), m.get("home_name_zh"),
+        m.get("away_name_en"), m.get("away_name_zh"),
+    )
+
+
+def _hkjc_match_meta(raw: dict[str, Any]) -> dict[str, Any]:
+    trn, home, away = raw.get("tournament") or {}, raw.get("homeTeam") or {}, raw.get("awayTeam") or {}
+    return {
+        "kickoff_at": datetime.fromisoformat(str(raw["kickOffTime"])),
+        "hkjc_tournament_id": str(trn.get("code") or trn.get("id") or ""),
+        "tournament_name_en": trn.get("name_en"),
+        "tournament_name_zh": trn.get("name_ch"),
+        "hkjc_home_id": str(home.get("id") or ""),
+        "home_name_en": home.get("name_en"),
+        "home_name_zh": home.get("name_ch"),
+        "hkjc_away_id": str(away.get("id") or ""),
+        "away_name_en": away.get("name_en"),
+        "away_name_zh": away.get("name_ch"),
+    }
+
+
 def _has_youth_tag(name: str | None) -> bool:
     return bool(name and _YOUTH_RE.search(name))
 
@@ -278,19 +302,9 @@ def parse_hkjc_match(raw: dict[str, Any]) -> dict[str, Any]:
             elif otype == "HDC" and (line.get("main") or hdc_line is None):
                 hdc_line, hdc = line.get("condition"), combos
 
-    trn, home, away = raw.get("tournament") or {}, raw.get("homeTeam") or {}, raw.get("awayTeam") or {}
     return {
         "hkjc_match_id": str(raw["id"]),
-        "kickoff_at": datetime.fromisoformat(str(raw["kickOffTime"])),
-        "hkjc_tournament_id": str(trn.get("code") or trn.get("id") or ""),
-        "tournament_name_en": trn.get("name_en"),
-        "tournament_name_zh": trn.get("name_ch"),
-        "hkjc_home_id": str(home.get("id") or ""),
-        "home_name_en": home.get("name_en"),
-        "home_name_zh": home.get("name_ch"),
-        "hkjc_away_id": str(away.get("id") or ""),
-        "away_name_en": away.get("name_en"),
-        "away_name_zh": away.get("name_ch"),
+        **_hkjc_match_meta(raw),
         "is_neutral": ((raw.get("venue") or {}).get("code") or "").upper() == "N",
         "had_h": had.get("H"),
         "had_d": had.get("D"),
@@ -307,14 +321,7 @@ def fetch_hkjc_matches(proxy_url: str = "") -> list[dict[str, Any]]:
         "variables": {"fbOddsTypes": ["HAD", "HDC"], "fbOddsTypesM": ["HAD", "HDC"], "showAllMatch": True},
     })
     raw = data.get("matches") or []
-    parsed = [
-        m for m in (parse_hkjc_match(r) for r in raw)
-        if not is_women_match(
-            m["tournament_name_en"], m["tournament_name_zh"],
-            m["home_name_en"], m["home_name_zh"],
-            m["away_name_en"], m["away_name_zh"],
-        )
-    ]
+    parsed = [m for r in raw if not _is_women_entry(m := parse_hkjc_match(r))]
     logging.info("HKJC fetched %d matches (%d kept after filtering women's)", len(raw), len(parsed))
     return parsed
 
@@ -447,14 +454,7 @@ def match_hkjc_by_schedule(
     known_hid: int | None,
     known_aid: int | None,
 ) -> dict[str, Any] | None:
-    if is_women_match(
-        hkjc_match.get("tournament_name_en"),
-        hkjc_match.get("tournament_name_zh"),
-        hkjc_match.get("home_name_en"),
-        hkjc_match.get("home_name_zh"),
-        hkjc_match.get("away_name_en"),
-        hkjc_match.get("away_name_zh"),
-    ):
+    if _is_women_entry(hkjc_match):
         return None
     hkjc_hy = _has_youth_tag(hkjc_match.get("home_name_en"))
     hkjc_ay = _has_youth_tag(hkjc_match.get("away_name_en"))
@@ -607,35 +607,24 @@ def sync_hkjc_history(db: Database, proxy_url: str = "", days: int = 365) -> tup
                     break
                 fetched += len(batch)
                 for raw in batch:
-                    ko = datetime.fromisoformat(str(raw["kickOffTime"]))
-                    trn, ht, at = raw.get("tournament") or {}, raw.get("homeTeam") or {}, raw.get("awayTeam") or {}
-                    if is_women_match(trn.get("name_en"), trn.get("name_ch"), ht.get("name_en"), ht.get("name_ch"), at.get("name_en"), at.get("name_ch")):
+                    meta = _hkjc_match_meta(raw)
+                    if _is_women_entry(meta):
                         continue
+                    ko = meta["kickoff_at"]
                     cands = [w for d in (-1, 0, 1) for w in by_day.get((ko.astimezone(timezone.utc) + timedelta(days=d)).strftime("%Y-%m-%d"), ())]
-                    if hit := match_hkjc_by_schedule(
-                        {
-                            "kickoff_at": ko,
-                            "tournament_name_en": trn.get("name_en"),
-                            "tournament_name_zh": trn.get("name_ch"),
-                            "home_name_en": ht.get("name_en"),
-                            "home_name_zh": ht.get("name_ch"),
-                            "away_name_en": at.get("name_en"),
-                            "away_name_zh": at.get("name_ch"),
-                        },
-                        cands, None, None,
-                    ):
+                    if hit := match_hkjc_by_schedule(meta, cands, None, None):
                         hid, aid, lid = int(hit["home_team_id"]), int(hit["away_team_id"]), int(hit["league_id"])
                         if hid in mapped_teams and aid in mapped_teams and lid in mapped_leagues:
                             continue
                         matched += 1
-                        if ht.get("id") and hid not in mapped_teams:
-                            tm_updates[hid] = (str(ht["id"]), ht.get("name_ch"))
+                        if meta["hkjc_home_id"] and hid not in mapped_teams:
+                            tm_updates[hid] = (meta["hkjc_home_id"], meta["home_name_zh"])
                             mapped_teams.add(hid)
-                        if at.get("id") and aid not in mapped_teams:
-                            tm_updates[aid] = (str(at["id"]), at.get("name_ch"))
+                        if meta["hkjc_away_id"] and aid not in mapped_teams:
+                            tm_updates[aid] = (meta["hkjc_away_id"], meta["away_name_zh"])
                             mapped_teams.add(aid)
-                        if trn.get("code") and lid not in mapped_leagues:
-                            lg_updates[lid] = (str(trn["code"]), trn.get("name_ch"))
+                        if (tcode := (raw.get("tournament") or {}).get("code")) and lid not in mapped_leagues:
+                            lg_updates[lid] = (str(tcode), meta["tournament_name_zh"])
                             mapped_leagues.add(lid)
                 page += 1
             _apply_links(db, tm_updates, lg_updates)

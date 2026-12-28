@@ -1,8 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import Link from "next/link";
-import { Crest, EmptyState, Tabs, expGoalRate, formatTime, spiScore } from "@/components/Ui";
+import { EmptyState, SortTh, Tabs, TeamLink, expGoalRate, formatTime, spiScore } from "@/components/Ui";
 import { useApp } from "@/lib/i18n";
 import type { RankingRow, RankingsData } from "@/lib/supabase";
 
@@ -60,15 +59,19 @@ export function RankingsView({ data }: { data: RankingsData }) {
           <table className="w-full text-left text-sm">
             <thead className="border-b border-slate-200 bg-slate-50 text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900">
               <tr>
-                <th className="cursor-pointer px-4 py-2.5" onClick={() => onSort("rank")}>{t("rank")}</th>
+                <SortTh label={t("rank")} active={sortKey === "rank"} desc={!sortAsc} align="left" className="px-4" onClick={() => onSort("rank")} />
                 <th className="px-4 py-2.5">{t("team")}</th>
                 {teamType === "Club" ? <th className="px-4 py-2.5">{t("league")}</th> : null}
-                <th className="cursor-pointer px-4 py-2.5 text-right" onClick={() => onSort("offence")}>{t("offence")}</th>
-                <th className="cursor-pointer px-4 py-2.5 text-right" onClick={() => onSort("defence")}>{t("defence")}</th>
-                <th className="cursor-pointer px-4 py-2.5 text-right" onClick={() => onSort("rating_linear")}>{t("rating")}</th>
-                <th className="cursor-pointer whitespace-nowrap px-4 py-2.5 text-right" onClick={() => onSort("delta")}>
-                  {t("trend")}{current.compare_days ? ` (${current.compare_days}${t("daysUnit")})` : ""}
-                </th>
+                <SortTh label={t("offence")} active={sortKey === "offence"} desc={!sortAsc} className="px-4" onClick={() => onSort("offence")} />
+                <SortTh label={t("defence")} active={sortKey === "defence"} desc={!sortAsc} className="px-4" onClick={() => onSort("defence")} />
+                <SortTh label={t("rating")} active={sortKey === "rating_linear"} desc={!sortAsc} className="px-4" onClick={() => onSort("rating_linear")} />
+                <SortTh
+                  label={`${t("trend")}${current.compare_days ? ` (${current.compare_days}${t("daysUnit")})` : ""}`}
+                  active={sortKey === "delta"}
+                  desc={!sortAsc}
+                  className="px-4"
+                  onClick={() => onSort("delta")}
+                />
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 tabular-nums dark:divide-slate-800/80">
@@ -78,10 +81,7 @@ export function RankingsView({ data }: { data: RankingsData }) {
                   <tr key={r.solver_id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                     <td className="px-4 py-2.5 font-medium text-slate-500">{r.rank}</td>
                     <td className="px-4 py-2.5">
-                      <Link href={`/teams/${r.team_id}`} className="flex items-center gap-2.5 font-medium hover:underline">
-                        <Crest id={r.transfermarkt_id} name={r.name_en} />
-                        <span>{pickName(r.name_en, r.name_zh)}</span>
-                      </Link>
+                      <TeamLink team={{ id: r.team_id, name_en: r.name_en, name_zh: r.name_zh, transfermarkt_id: r.transfermarkt_id }} />
                     </td>
                     {teamType === "Club" ? <td className="px-4 py-2.5 text-xs text-slate-500">{r.league_en ? pickName(r.league_en, r.league_zh) : "—"}</td> : null}
                     <td className="px-4 py-2.5 text-right text-emerald-600 dark:text-emerald-400">{expGoalRate(r.offence, current.avg_goal).toFixed(2)}</td>
