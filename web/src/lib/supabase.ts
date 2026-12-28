@@ -4,7 +4,19 @@ export type TeamRef = { id: number; name_en: string; name_zh: string | null; tra
 export type LeagueRef = { id: number; name_en: string; name_zh: string | null; type: "Club" | "International"; country: string; hkjc_id: string | null; display_order: number; transfermarkt_id: string | null };
 export type PredRef = { is_prematch: boolean; home_exp: number; away_exp: number; prob_home: number; prob_draw: number; prob_away: number };
 export type OddsRef = { had_h: number | null; had_d: number | null; had_a: number | null; hdc_line: string | null; hdc_h: number | null; hdc_a: number | null };
-export type MatchItem = { id: number; kickoff_at: string; is_neutral: boolean; home_goals: number | null; away_goals: number | null; league: LeagueRef; home: TeamRef; away: TeamRef; pred: PredRef | null; odds: OddsRef | null };
+export type ScenarioProbs = { base: number; home_win: number; draw: number; away_win: number };
+export type ImportanceRef = {
+  max_drama: number;
+  home_drama: number;
+  away_drama: number;
+  home_swing: number;
+  away_swing: number;
+  home_target: string | null;
+  away_target: string | null;
+  home_probs: ScenarioProbs | null;
+  away_probs: ScenarioProbs | null;
+};
+export type MatchItem = { id: number; kickoff_at: string; is_neutral: boolean; home_goals: number | null; away_goals: number | null; league: LeagueRef; home: TeamRef; away: TeamRef; pred: PredRef | null; odds: OddsRef | null; importance: ImportanceRef | null };
 export type RankingRow = { team_id: number; solver_id: string; rank: number; prev_rank: number | null; name_en: string; name_zh: string | null; transfermarkt_id: number | null; league_en: string | null; league_zh: string | null; league_order: number; country: string; offence: number; defence: number; rating_linear: number; prev_rating_linear: number | null };
 export type RankingsGroup = { updated_at: string | null; compare_days: number | null; avg_goal: number; home_adv: number; rho: number; rows: RankingRow[] };
 export type RankingsData = Record<"Club" | "International", RankingsGroup>;
@@ -43,7 +55,8 @@ const MATCH_SELECT = `
   home:teams!matches_home_team_id_fkey(id, name_en, name_zh, transfermarkt_id),
   away:teams!matches_away_team_id_fkey(id, name_en, name_zh, transfermarkt_id),
   match_predictions(is_prematch, home_exp, away_exp, prob_home, prob_draw, prob_away),
-  hkjc_odds(had_h, had_d, had_a, hdc_line, hdc_h, hdc_a)
+  hkjc_odds(had_h, had_d, had_a, hdc_line, hdc_h, hdc_a),
+  match_importance(max_drama, home_drama, away_drama, home_swing, away_swing, home_target, away_target, home_probs, away_probs)
 `;
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -56,6 +69,7 @@ function mapMatchRow(r: any, prematch: boolean): MatchItem | null {
     league, home, away,
     pred: preds.find((p) => p.is_prematch === prematch) ?? preds[0] ?? null,
     odds: (r.hkjc_odds?.[0] as OddsRef | undefined) ?? null,
+    importance: one<ImportanceRef>(r.match_importance),
   };
 }
 

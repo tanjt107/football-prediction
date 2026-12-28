@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 
 from football.config import CupSimConfig
-from football.model.simulator import SimMatch, SimTeam, normalize_round_key, simulate_cup, simulate_knockout_bracket, simulate_league
+from football.model.simulator import SimMatch, SimMatchImportance, SimTeam, normalize_round_key, simulate_cup, simulate_knockout_bracket, simulate_league
 from football.runner import _resolve_cup_bracket, _select_cup_stages
 
 
@@ -208,3 +208,94 @@ def test_cup_config_stage_selection_and_bracket():
     assert by_opp[1].rounds["final"] + by_opp[5].rounds["final"] > 1.5
     assert np.isclose(sum(o.rounds.get("winner", 0.0) for o in outs_same), 1.0, atol=2e-2)
     assert by_same[9].rounds == {}
+
+
+def test_league_match_importance_scenarios_and_drama():
+    # 4-team mini-league on the final matchday:
+    # Team 1 & Team 2 tied on 10 pts fighting for Title; Team 3 & Team 4 tied on 1 pt fighting Relegation (bottom 1).
+    teams = [
+        SimTeam(1, offence=0.2, defence=-0.2, correction=10.0),
+        SimTeam(2, offence=0.2, defence=-0.2, correction=10.0),
+        SimTeam(3, offence=-0.2, defence=0.2, correction=1.0),
+        SimTeam(4, offence=-0.2, defence=0.2, correction=1.0),
+    ]
+    matches = [
+        SimMatch(1, 2, match_id=101),  # title decider
+        SimMatch(3, 4, match_id=102),  # relegation decider
+    ]
+    imp: list[SimMatchImportance] = []
+    simulate_league(
+        teams, matches, avg_goal=0.3, home_adv=0.1, rho=-0.05, n_sims=4000, seed=42,
+        top_spots=1, relegation_spots=1, importance_out=imp,
+    )
+    by_mid = {r.match_id: r for r in imp}
+    assert set(by_mid.keys()) == {101, 102}
+
+    title_m = by_mid[101]
+    assert title_m.home is not None and title_m.away is not None
+    assert title_m.home.target == "title" and title_m.away.target == "title"
+    assert title_m.home.home_win > title_m.home.draw > title_m.home.away_win
+    assert title_m.away.away_win > title_m.away.draw > title_m.away.home_win
+    assert title_m.max_drama > 50.0
+
+    rel_m = by_mid[102]
+    assert rel_m.home is not None and rel_m.away is not None
+    assert rel_m.home.target == "relegation" and rel_m.away.target == "relegation"
+    # Winning reduces relegation risk (inverted direction)
+    assert rel_m.home.home_win < rel_m.home.draw < rel_m.home.away_win
+    assert rel_m.away.away_win < rel_m.away.draw < rel_m.away.home_win
+    assert rel_m.max_drama > 50.0
+
+    # Dead rubber: Team 1 already 10 pts ahead with 1 match left
+    dead_teams = [
+        SimTeam(1, offence=0.2, defence=-0.2, correction=20.0),
+        SimTeam(2, offence=0.0, defence=0.0, correction=10.0),
+        SimTeam(3, offence=0.0, defence=0.0, correction=10.0),
+        SimTeam(4, offence=-0.2, defence=0.2, correction=0.0),
+    ]
+    dead_imp: list[SimMatchImportance] = []
+    simulate_league(
+        dead_teams, [SimMatch(1, 4, match_id=201)], avg_goal=0.3, home_adv=0.1, rho=-0.05, n_sims=2000, seed=42,
+        top_spots=1, relegation_spots=1, importance_out=dead_imp,
+    )
+    assert dead_imp[0].max_drama == 0.0
+    assert dead_imp[0].home is None and dead_imp[0].away is None
+
+
+def test_cup_match_importance_final_and_two_leg_ko():
+    g_teams = [SimTeam(i, 0.2 if i <= 4 else -0.2, -0.2 if i <= 4 else 0.2) for i in range(1, 9)]
+    groups = [("G1", [1, 2, 3, 4]), ("G2", [5, 6, 7, 8])]
+    g_matches = [SimMatch(1, 2, home_goals=1, away_goals=0)]
+
+    # Single-leg neutral Final between evenly matched teams -> huge drama & 100% swing on winner
+    final_imp: list[SimMatchImportance] = []
+    simulate_cup(
+        g_teams, g_matches, groups, 0.3, 0.12, -0.05, n_sims=3000, seed=7,
+        ko_matches=[SimMatch(1, 2, is_neutral=True, match_id=501)],
+        ko_round_name="Final",
+        importance_out=final_imp,
+    )
+    assert len(final_imp) == 1
+    f = final_imp[0]
+    assert f.home is not None and f.away is not None
+    assert f.home.target == "winner" and f.away.target == "winner"
+    assert f.home.home_win == 1.0 and f.home.away_win == 0.0
+    assert f.away.away_win == 1.0 and f.away.home_win == 0.0
+    assert f.max_drama > 60.0
+
+    # Two-leg QF: Tie 1 is 5-0 after 1st leg (low drama on 2nd leg) vs Tie 2 is 0-0 (high drama)
+    ko_ms = [
+        SimMatch(1, 2, home_goals=5, away_goals=0), SimMatch(2, 1, match_id=601),
+        SimMatch(3, 4, home_goals=0, away_goals=0), SimMatch(4, 3, match_id=602),
+        SimMatch(5, 6, home_goals=0, away_goals=0), SimMatch(6, 5, match_id=603),
+        SimMatch(7, 8, home_goals=0, away_goals=0), SimMatch(8, 7, match_id=604),
+    ]
+    qf_imp: list[SimMatchImportance] = []
+    simulate_cup(
+        g_teams, g_matches, groups, 0.3, 0.12, -0.05, n_sims=3000, seed=8,
+        ko_matches=ko_ms, ko_round_name="Quarter-finals", importance_out=qf_imp,
+    )
+    by_mid = {r.match_id: r for r in qf_imp}
+    assert by_mid[602].max_drama > 50.0
+    assert by_mid[601].max_drama < 15.0
+    assert by_mid[602].home is not None and by_mid[602].home.target == "sf"

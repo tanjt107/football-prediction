@@ -10,7 +10,7 @@ from football.config import CUP_SIM_DEFAULTS, DEFAULT_PARAMS, LEAGUE_DISPLAY_ORD
 from football.db import Database
 from football.model.calibration import evaluate_predictions
 from football.model.probs import expected_goals, kelly_fraction, match_outcome, match_probs
-from football.model.simulator import SimMatch, SimTeam, normalize_round_key, simulate_cup, simulate_league
+from football.model.simulator import SimMatch, SimMatchImportance, SimTeam, normalize_round_key, simulate_cup, simulate_league
 from football.model.solver import MatchInput, TeamInput, fit_dixon_coles
 from football.model.tune import tune_hyperparameters
 
@@ -69,7 +69,8 @@ def _load_inputs(db: Database, team_type: TeamType) -> tuple[list[MatchInput], l
 
 
 def _to_sim_match(m: dict[str, Any]) -> SimMatch:
-    return SimMatch(int(m["home_team_id"]), int(m["away_team_id"]), m["home_goals"], m["away_goals"], bool(m["is_neutral"]))
+    mid = int(m["id"]) if m.get("id") is not None else None
+    return SimMatch(int(m["home_team_id"]), int(m["away_team_id"]), m["home_goals"], m["away_goals"], bool(m["is_neutral"]), mid)
 
 
 def _collect_picks(match_id: int, market: str, line: str | None, pairs: list[tuple[str, float, float | None]]) -> list[tuple]:
@@ -281,6 +282,16 @@ def _resolve_cup_bracket(
 
 def run_simulate(db: Database, n_sims: int = 10_000) -> None:
     db.execute("delete from public.simulations where league_id in (select id from public.leagues where not is_simulate or season_status = 'Completed')")
+    db.execute(
+        """
+        delete from public.match_importance
+        where match_id in (
+          select m.id from public.matches m
+          join public.leagues l on l.id = m.league_id
+          where m.status != 'incomplete' or not l.is_simulate or l.season_status = 'Completed'
+        )
+        """
+    )
     for lg in db.fetch_all(
         "select id, footystats_name, type, division, is_league, latest_season_id, sim_config, stage_tables from public.leagues where is_simulate and season_status != 'Completed' and latest_season_id is not null"
     ):
@@ -299,7 +310,7 @@ def run_simulate(db: Database, n_sims: int = 10_000) -> None:
             (run["id"], lg["latest_season_id"]),
         )
         m_rows = db.fetch_all(
-            "select round_id, home_team_id, away_team_id, home_goals, away_goals, is_neutral from public.matches where season_id = %s order by kickoff_at, id",
+            "select id, round_id, home_team_id, away_team_id, home_goals, away_goals, is_neutral from public.matches where season_id = %s order by kickoff_at, id",
             (lg["latest_season_id"],),
         )
         if not t_rows or not m_rows:
@@ -307,6 +318,7 @@ def run_simulate(db: Database, n_sims: int = 10_000) -> None:
 
         ratings_by_id = {int(r["id"]): float(r["rating_linear"]) for r in t_rows}
         sim_teams = [SimTeam(int(r["id"]), float(r["offence"]), float(r["defence"])) for r in t_rows]
+        importance_rows: list[SimMatchImportance] = []
         if lg["is_league"]:
             cfg = LEAGUE_SIM_DEFAULTS.get(str(lg["footystats_name"]), lg.get("sim_config") or {"top_spots": 4, "relegation_spots": 3})
             if cfg != lg.get("sim_config"):
@@ -316,6 +328,11 @@ def run_simulate(db: Database, n_sims: int = 10_000) -> None:
                 n_sims=n_sims,
                 split_size=int(cfg["split_size"]) if cfg.get("split_size") else None,
                 promo_playoff=str(cfg["promo_playoff"]) if cfg.get("promo_playoff") else None,
+                top_spots=int(cfg.get("top_spots") or 0),
+                playoff_spots=int(cfg.get("playoff_spots") or 0),
+                relegation_spots=int(cfg.get("relegation_spots") or 0),
+                rel_playoff_spots=int(cfg.get("rel_playoff_spots") or 0),
+                importance_out=importance_rows,
             )
             round_cols, pos_count = [], len(sim_teams)
         else:
@@ -339,6 +356,7 @@ def run_simulate(db: Database, n_sims: int = 10_000) -> None:
                 two_legs_rounds=cup_cfg.two_legs_rounds,
                 neutral_rounds=cup_cfg.neutral_rounds,
                 ko_bracket=_resolve_cup_bracket(cup_cfg.bracket, t_rows),
+                importance_out=importance_rows,
             )
             pos_count = 0
             if not outs:
@@ -352,7 +370,37 @@ def run_simulate(db: Database, n_sims: int = 10_000) -> None:
             """,
             (int(lg["id"]), [{**o.__dict__, "rating_linear": ratings_by_id.get(o.team_id)} for o in outs], round_cols, pos_count),
         )
-        logging.info("Simulated %s (%d teams, cup=%s)", lg["footystats_name"], len(outs), not lg["is_league"])
+        if importance_rows:
+            db.executemany(
+                """
+                insert into public.match_importance (
+                  match_id, max_drama, home_drama, away_drama, home_swing, away_swing,
+                  home_target, away_target, home_probs, away_probs, updated_at
+                )
+                values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now())
+                on conflict (match_id) do update set
+                  max_drama=excluded.max_drama, home_drama=excluded.home_drama, away_drama=excluded.away_drama,
+                  home_swing=excluded.home_swing, away_swing=excluded.away_swing,
+                  home_target=excluded.home_target, away_target=excluded.away_target,
+                  home_probs=excluded.home_probs, away_probs=excluded.away_probs, updated_at=now()
+                """,
+                [
+                    (
+                        r.match_id,
+                        r.max_drama,
+                        r.home.drama if r.home else 0.0,
+                        r.away.drama if r.away else 0.0,
+                        r.home.swing if r.home else 0.0,
+                        r.away.swing if r.away else 0.0,
+                        r.home.target if r.home else None,
+                        r.away.target if r.away else None,
+                        r.home.to_probs_dict() if r.home else None,
+                        r.away.to_probs_dict() if r.away else None,
+                    )
+                    for r in importance_rows
+                ],
+            )
+        logging.info("Simulated %s (%d teams, cup=%s, importance=%d)", lg["footystats_name"], len(outs), not lg["is_league"], len(importance_rows))
 
 
 def _save_calibration(db: Database, samples: list[tuple[datetime, list[float], int]], now: datetime) -> None:
