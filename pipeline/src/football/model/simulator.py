@@ -245,10 +245,41 @@ def simulate_knockout_bracket(
     return probs
 
 
+_ROUND_ALIASES: dict[str, str] = {
+    "play-off": "playoff",
+    "play-offs": "playoff",
+    "playoffs": "playoff",
+    "round of 32": "r32",
+    "16th finals": "r32",
+    "round of 16": "r16",
+    "8th finals": "r16",
+    "quarter-finals": "qf",
+    "quarter finals": "qf",
+    "quarterfinal": "qf",
+    "quarterfinals": "qf",
+    "semi-finals": "sf",
+    "semi finals": "sf",
+    "semifinal": "sf",
+    "semifinals": "sf",
+    "finals": "final",
+}
+
+
+def normalize_round_key(name: str) -> str:
+    low = name.strip().lower()
+    return _ROUND_ALIASES.get(low, low)
+
+
 def simulate_cup(
     teams: Sequence[SimTeam], matches: Sequence[SimMatch], groups_map: list[tuple[str, list[int]]],
     avg_goal: float, home_adv: float, rho: float, n_sims: int = 10_000, seed: int = 42,
     ko_matches: Sequence[SimMatch] | None = None, ko_round_name: str | None = None,
+    *,
+    cup_format: str | None = None,
+    qualify_per_group: int | None = None,
+    two_legs_rounds: Sequence[str] | set[str] | None = None,
+    neutral_rounds: Sequence[str] | set[str] | None = None,
+    ko_bracket: dict[str, list[tuple[int, int]]] | None = None,
 ) -> tuple[list[str], list[SimTeamOutput]]:
     rng = np.random.default_rng(seed)
     team_map = {t.team_id: t for t in teams}
@@ -268,9 +299,25 @@ def simulate_cup(
         ord_pos[ranks, np.arange(n_sims)] = np.array([ordered[i] for i in idxs], dtype=np.int64)[:, None]
         group_orders.append(ord_pos)
 
-    is_acl_elite = len(group_orders) == 2 and all(g.shape[0] >= 8 for g in group_orders)
-    two_legs_rounds: set[str] | None = {"r16"} if is_acl_elite else None
-    neutral_rounds: set[str] | None = {"qf", "sf", "final"} if is_acl_elite else None
+    if cup_format:
+        fmt = cup_format
+    elif len(group_orders) == 1 and group_orders[0].shape[0] >= 24:
+        fmt = "swiss"
+    elif len(group_orders) == 2 and all(g.shape[0] >= 8 for g in group_orders):
+        fmt = "split_zones"
+    else:
+        fmt = "groups"
+
+    two_legs_set: set[str] | None = (
+        {normalize_round_key(r) for r in two_legs_rounds}
+        if two_legs_rounds is not None
+        else ({"r16"} if fmt == "split_zones" else None)
+    )
+    neutral_set: set[str] | None = (
+        {normalize_round_key(r) for r in neutral_rounds}
+        if neutral_rounds is not None
+        else ({"qf", "sf", "final"} if fmt == "split_zones" else None)
+    )
 
     tie_map: dict[tuple[int, int], list[SimMatch]] = {}
     for m in ko_matches or ():
@@ -283,8 +330,12 @@ def simulate_cup(
 
     if ties and (len(ties) & (len(ties) - 1) == 0):
         r_label = (ko_round_name or "").lower()
-        is_swiss_po = len(ties) == 8 and ("play-off" in r_label or "playoff" in r_label) and len(group_orders) == 1 and group_orders[0].shape[0] >= 24
+        is_swiss_po = len(ties) == 8 and ("play-off" in r_label or "playoff" in r_label) and fmt == "swiss" and len(group_orders) == 1 and group_orders[0].shape[0] >= 24
         cur_col = "playoff" if is_swiss_po else {16: "r32", 8: "r16", 4: "qf", 2: "sf", 1: "final"}.get(len(ties), f"r{len(ties) * 2}")
+        if ko_bracket and (br_pairs := ko_bracket.get(cur_col)):
+            want = [(min(a, b), max(a, b)) for a, b in br_pairs]
+            if len(want) == len(tie_map) and set(want) == set(tie_map.keys()):
+                ties = [(a, b, tie_map[(a, b)]) for a, b in want]
         extra_cols = [cur_col]
         winners = []
         for a, b, legs in ties:
@@ -292,29 +343,34 @@ def simulate_cup(
             extra_probs.setdefault(b, {})[cur_col] = 1.0
             winners.append(_simulate_fixed_tie(a, b, legs, team_map, avg_goal, home_adv, rho, n_sims, rng))
         seeds = _swiss_r16_seeds(group_orders[0], winners) if is_swiss_po else winners
-        ko_cols, ko_probs = _run_knockout(seeds, team_map, avg_goal, home_adv, rho, rng, two_legs_rounds=two_legs_rounds, neutral_rounds=neutral_rounds)
-    elif len(group_orders) == 1 and group_orders[0].shape[0] >= 24:
+        ko_cols, ko_probs = _run_knockout(seeds, team_map, avg_goal, home_adv, rho, rng, two_legs_rounds=two_legs_set, neutral_rounds=neutral_set)
+    elif fmt == "swiss" and len(group_orders) == 1 and group_orders[0].shape[0] >= 24:
         ord0, extra_cols = group_orders[0], ["playoff"]
+        po_two_legs = ("playoff" in two_legs_set) if two_legs_set is not None else True
+        po_neutral = ("playoff" in neutral_set) if neutral_set is not None else False
         for pos in range(8, 24):
             _add_round_probs(extra_probs, ord0[pos], "playoff", n_sims)
-        po = [_simulate_knockout_tie(ord0[8 + k], ord0[23 - k], team_map, avg_goal, home_adv, rho, True, False, rng) for k in range(8)]
-        ko_cols, ko_probs = _run_knockout(_swiss_r16_seeds(ord0, po), team_map, avg_goal, home_adv, rho, rng)
-    elif is_acl_elite:
+        po = [_simulate_knockout_tie(ord0[8 + k], ord0[23 - k], team_map, avg_goal, home_adv, rho, po_two_legs, po_neutral, rng) for k in range(8)]
+        ko_cols, ko_probs = _run_knockout(_swiss_r16_seeds(ord0, po), team_map, avg_goal, home_adv, rho, rng, two_legs_rounds=two_legs_set, neutral_rounds=neutral_set)
+    elif fmt == "split_zones" and len(group_orders) == 2 and all(g.shape[0] >= 8 for g in group_orders):
         e, w = group_orders[0], group_orders[1]
         r16_pairs = [(e[0], e[7]), (e[3], e[4]), (e[1], e[6]), (e[2], e[5]), (w[0], w[7]), (w[3], w[4]), (w[1], w[6]), (w[2], w[5])]
+        r16_two_legs = ("r16" in two_legs_set) if two_legs_set is not None else True
+        r16_neutral = ("r16" in neutral_set) if neutral_set is not None else False
         extra_cols, e_qf, w_qf = ["r16"], [], []
         for idx, (ta, tb) in enumerate(r16_pairs):
             _add_round_probs(extra_probs, ta, "r16", n_sims)
             _add_round_probs(extra_probs, tb, "r16", n_sims)
-            (e_qf if idx < 4 else w_qf).append(_simulate_knockout_tie(ta, tb, team_map, avg_goal, home_adv, rho, True, False, rng))
+            (e_qf if idx < 4 else w_qf).append(_simulate_knockout_tie(ta, tb, team_map, avg_goal, home_adv, rho, r16_two_legs, r16_neutral, rng))
         seeds = [x for pair in zip(e_qf, w_qf) for x in pair]
-        ko_cols, ko_probs = _run_knockout(seeds, team_map, avg_goal, home_adv, rho, rng, two_legs_rounds=two_legs_rounds, neutral_rounds=neutral_rounds)
+        ko_cols, ko_probs = _run_knockout(seeds, team_map, avg_goal, home_adv, rho, rng, two_legs_rounds=two_legs_set, neutral_rounds=neutral_set)
     else:
-        top_k = 2 if all(g.shape[0] >= 2 for g in group_orders) else 1
+        default_k = 2 if all(g.shape[0] >= 2 for g in group_orders) else 1
+        top_k = min(qualify_per_group if qualify_per_group is not None else default_k, min(g.shape[0] for g in group_orders))
         qual = [g[p] for p in range(top_k) for g in group_orders]
         pow2 = 1 << (len(qual).bit_length() - 1)
         seeds = [x for pair in zip(qual[: pow2 // 2], reversed(qual[pow2 // 2 : pow2])) for x in pair]
-        ko_cols, ko_probs = _run_knockout(seeds, team_map, avg_goal, home_adv, rho, rng)
+        ko_cols, ko_probs = _run_knockout(seeds, team_map, avg_goal, home_adv, rho, rng, two_legs_rounds=two_legs_set, neutral_rounds=neutral_set)
 
     group_by_tid = {tid: gname for gname, tids in groups_map for tid in tids} if len(groups_map) > 1 else {}
     return extra_cols + ko_cols, [

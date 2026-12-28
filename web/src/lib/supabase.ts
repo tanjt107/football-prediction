@@ -144,11 +144,16 @@ export async function getSimulations(): Promise<SimulationLeague[]> {
   return (sims as any[]).map((s) => {
     const lg = one<{
       name_en: string; name_zh: string | null; transfermarkt_id: string | null; display_order: number;
-      sim_config?: { top_spots?: number; playoff_spots?: number; relegation_spots?: number; rel_playoff_spots?: number } | null;
-      stage_tables?: Array<{ groups?: Array<{ name?: string; teams?: number[] }> }> | null;
+      sim_config?: { top_spots?: number; playoff_spots?: number; relegation_spots?: number; rel_playoff_spots?: number; group_stage?: string } | null;
+      stage_tables?: Array<{ round?: string; groups?: Array<{ name?: string; teams?: number[] }> }> | null;
     }>(s.league)!;
     const stageGroupByTid = new Map<number, string>();
-    for (const st of lg.stage_tables ?? []) {
+    const targetStage = lg.sim_config?.group_stage?.trim().toLowerCase();
+    const stages = lg.stage_tables ?? [];
+    const orderedStages = targetStage
+      ? [...stages.filter((st) => st.round?.trim().toLowerCase() === targetStage), ...stages]
+      : stages;
+    for (const st of orderedStages) {
       const gs = (st.groups ?? []).filter((g) => g.name && (g.teams?.length ?? 0) > 0);
       if (gs.length > 1) {
         for (const g of gs) for (const tid of g.teams ?? []) stageGroupByTid.set(Number(tid), String(g.name));

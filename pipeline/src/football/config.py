@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -17,6 +17,16 @@ class ModelParams(BaseModel):
     l2_league: float = 0.5
     l2_home_adv: float = 1.0
     rating_scale: float = 1.0
+
+
+class CupSimConfig(BaseModel):
+    group_stage: str | None = None
+    knockout_stages: list[str] | None = None
+    format: Literal["swiss", "split_zones", "groups"] | None = None
+    qualify_per_group: int | None = None
+    two_legs_rounds: list[str] | None = None
+    neutral_rounds: list[str] | None = None
+    bracket: dict[str, list[list[int | str]]] | None = None
 
 
 DEFAULT_PARAMS: dict[Literal["Club", "International"], ModelParams] = {
@@ -46,6 +56,53 @@ LEAGUE_SIM_DEFAULTS: dict[str, dict[str, int | str]] = {
     "Japan J1 League": {"top_spots": 3, "relegation_spots": 3},
     "China Chinese Super League": {"top_spots": 3, "relegation_spots": 2},
     "China China League One": {"top_spots": 2, "relegation_spots": 2},
+}
+
+_SWISS_UEFA_CUP: dict[str, Any] = {
+    "format": "swiss",
+    "two_legs_rounds": ["playoff", "r16", "qf", "sf"],
+    "neutral_rounds": ["final"],
+}
+
+_SINGLE_LEG_INTL_CUP: dict[str, Any] = {
+    "format": "groups",
+    "two_legs_rounds": [],
+    "neutral_rounds": ["r32", "r16", "qf", "sf", "final"],
+}
+
+CUP_SIM_DEFAULTS: dict[str, dict[str, Any]] = {
+    "Europe UEFA Champions League": _SWISS_UEFA_CUP,
+    "Europe UEFA Europa League": _SWISS_UEFA_CUP,
+    "Europe UEFA Europa Conference League": _SWISS_UEFA_CUP,
+    "Asia AFC Champions League": {
+        "format": "split_zones",
+        "two_legs_rounds": ["r16"],
+        "neutral_rounds": ["qf", "sf", "final"],
+    },
+    "Asia AFC Cup": {
+        "format": "groups",
+        "two_legs_rounds": ["r16", "qf", "sf"],
+        "neutral_rounds": ["final"],
+    },
+    "International UEFA Nations League": {
+        "group_stage": "League A",
+        "knockout_stages": ["Quarter-finals", "Semi-finals", "Final"],
+        "format": "groups",
+        "qualify_per_group": 2,
+        "two_legs_rounds": ["qf"],
+        "neutral_rounds": ["sf", "final"],
+        "bracket": {
+            "qf": [
+                ["Spain", "France"],
+                ["Netherlands", "Portugal"],
+                ["Belgium", "Germany"],
+                ["Norway", "England"],
+            ],
+        },
+    },
+    "International World Cup": _SINGLE_LEG_INTL_CUP,
+    "International UEFA Euro Championship": _SINGLE_LEG_INTL_CUP,
+    "International AFC Asian Cup": _SINGLE_LEG_INTL_CUP,
 }
 
 

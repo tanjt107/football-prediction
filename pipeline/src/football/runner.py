@@ -6,11 +6,11 @@ from typing import Any, Literal
 
 import numpy as np
 
-from football.config import DEFAULT_PARAMS, LEAGUE_DISPLAY_ORDER, LEAGUE_SIM_DEFAULTS, SOLVER_THRESHOLDS, ModelParams
+from football.config import CUP_SIM_DEFAULTS, DEFAULT_PARAMS, LEAGUE_DISPLAY_ORDER, LEAGUE_SIM_DEFAULTS, SOLVER_THRESHOLDS, CupSimConfig, ModelParams
 from football.db import Database
 from football.model.calibration import evaluate_predictions
 from football.model.probs import expected_goals, kelly_fraction, match_outcome, match_probs
-from football.model.simulator import SimMatch, SimTeam, simulate_cup, simulate_league
+from football.model.simulator import SimMatch, SimTeam, normalize_round_key, simulate_cup, simulate_league
 from football.model.solver import MatchInput, TeamInput, fit_dixon_coles
 from football.model.tune import tune_hyperparameters
 
@@ -206,6 +206,73 @@ def run_solve(db: Database, team_type: TeamType) -> None:
     logging.info("Solved %s: run=%d teams=%d rho=%.4f preds=%d picks=%d", team_type, run_id, len(res.teams), res.rho, len(preds) // 2, len(picks))
 
 
+def _select_cup_stages(
+    stages: list[dict[str, Any]], m_rows: list[dict[str, Any]], cfg: CupSimConfig,
+) -> tuple[list[tuple[str, list[int]]], list[SimMatch], list[SimMatch] | None, str | None] | None:
+    target_group = cfg.group_stage.strip().lower() if cfg.group_stage else None
+    stage_idx, stage = next(
+        (
+            (i, st)
+            for i, st in enumerate(stages)
+            if (st.get("teams") or st.get("groups"))
+            and (target_group is None or str(st.get("round") or "").strip().lower() == target_group)
+        ),
+        (None, None),
+    )
+    if stage is None or stage_idx is None:
+        return None
+
+    groups_map = (
+        [(g["name"], [int(x) for x in g["teams"]]) for g in stage["groups"] if g.get("teams")]
+        if stage.get("groups")
+        else [("League", [int(x) for x in stage["teams"]])]
+    )
+    stage_ms = [_to_sim_match(m) for m in m_rows if m["round_id"] is None or int(m["round_id"]) == int(stage["round_id"])]
+
+    ko_ms, ko_name = None, None
+    if cfg.knockout_stages:
+        by_name = {str(st.get("round") or "").strip().lower(): st for st in stages if st.get("round_id")}
+        ko_candidates = [by_name[nm.strip().lower()] for nm in reversed(cfg.knockout_stages) if nm.strip().lower() in by_name]
+    else:
+        ko_candidates = [
+            st for st in reversed(stages[stage_idx + 1 :])
+            if st.get("round_id") and "3rd place" not in str(st.get("round") or "").lower() and "third place" not in str(st.get("round") or "").lower()
+        ]
+    for post_st in ko_candidates:
+        rid = int(post_st["round_id"])
+        if cand := [_to_sim_match(m) for m in m_rows if m["round_id"] is not None and int(m["round_id"]) == rid]:
+            ko_ms, ko_name = cand, str(post_st.get("round") or "")
+            break
+    return groups_map, stage_ms, ko_ms, ko_name
+
+
+def _resolve_cup_bracket(
+    bracket: dict[str, list[list[int | str]]] | None, t_rows: list[dict[str, Any]],
+) -> dict[str, list[tuple[int, int]]] | None:
+    if not bracket:
+        return None
+    lookup: dict[int | str, int] = {}
+    for r in t_rows:
+        tid = int(r["id"])
+        lookup[tid] = tid
+        lookup[str(tid)] = tid
+        if r.get("solver_id") is not None:
+            lookup[str(r["solver_id"]).strip().lower()] = tid
+    resolved: dict[str, list[tuple[int, int]]] = {}
+    for rkey, pairs in bracket.items():
+        out_pairs: list[tuple[int, int]] = []
+        for pair in pairs:
+            if len(pair) != 2:
+                continue
+            a = lookup.get(pair[0] if isinstance(pair[0], int) else str(pair[0]).strip().lower())
+            b = lookup.get(pair[1] if isinstance(pair[1], int) else str(pair[1]).strip().lower())
+            if a is not None and b is not None:
+                out_pairs.append((a, b))
+        if len(out_pairs) == len(pairs) and out_pairs:
+            resolved[normalize_round_key(rkey)] = out_pairs
+    return resolved or None
+
+
 def run_simulate(db: Database, n_sims: int = 10_000) -> None:
     db.execute("delete from public.simulations where league_id in (select id from public.leagues where not is_simulate or season_status = 'Completed')")
     for lg in db.fetch_all(
@@ -218,14 +285,17 @@ def run_simulate(db: Database, n_sims: int = 10_000) -> None:
 
         t_rows = db.fetch_all(
             """
-            select distinct t.id, tr.offence, tr.defence, tr.rating_linear from public.matches m
+            select distinct t.id, t.solver_id, tr.offence, tr.defence, tr.rating_linear from public.matches m
             join public.teams t on t.id in (m.home_team_id, m.away_team_id)
             join public.team_ratings tr on tr.solver_id = t.solver_id and tr.team_type = t.type and tr.run_id = %s
             where m.season_id = %s
             """,
             (run["id"], lg["latest_season_id"]),
         )
-        m_rows = db.fetch_all("select round_id, home_team_id, away_team_id, home_goals, away_goals, is_neutral from public.matches where season_id = %s", (lg["latest_season_id"],))
+        m_rows = db.fetch_all(
+            "select round_id, home_team_id, away_team_id, home_goals, away_goals, is_neutral from public.matches where season_id = %s order by kickoff_at, id",
+            (lg["latest_season_id"],),
+        )
         if not t_rows or not m_rows:
             continue
 
@@ -243,20 +313,26 @@ def run_simulate(db: Database, n_sims: int = 10_000) -> None:
             )
             round_cols, pos_count = [], len(sim_teams)
         else:
-            stages = lg.get("stage_tables") or []
-            stage_idx, stage = next(((i, st) for i, st in enumerate(stages) if st.get("teams") or st.get("groups")), (None, None))
-            if stage is None or stage_idx is None:
+            raw_cup_cfg = CUP_SIM_DEFAULTS.get(str(lg["footystats_name"]))
+            if raw_cup_cfg is not None:
+                if raw_cup_cfg != lg.get("sim_config"):
+                    db.execute("update public.leagues set sim_config = %s where id = %s", (raw_cup_cfg, int(lg["id"])))
+                cup_cfg = CupSimConfig.model_validate(raw_cup_cfg)
+            else:
+                cup_cfg = CupSimConfig.model_validate(lg.get("sim_config") or {})
+
+            selected = _select_cup_stages(lg.get("stage_tables") or [], m_rows, cup_cfg)
+            if selected is None:
                 continue
-            groups_map = [(g["name"], [int(x) for x in g["teams"]]) for g in stage["groups"] if g.get("teams")] if stage.get("groups") else [("League", [int(x) for x in stage["teams"]])]
-            stage_ms = [_to_sim_match(m) for m in m_rows if m["round_id"] is None or int(m["round_id"]) == int(stage["round_id"])]
-            ko_ms, ko_name = None, None
-            for post_st in reversed(stages[stage_idx + 1 :]):
-                if (rid := post_st.get("round_id")) and (cand := [_to_sim_match(m) for m in m_rows if m["round_id"] is not None and int(m["round_id"]) == int(rid)]):
-                    ko_ms, ko_name = cand, str(post_st.get("round") or "")
-                    break
+            groups_map, stage_ms, ko_ms, ko_name = selected
             round_cols, outs = simulate_cup(
                 sim_teams, stage_ms, groups_map, float(lr["avg_goal"]), float(lr["home_adv"]), float(run["rho"]),
                 n_sims=n_sims, ko_matches=ko_ms, ko_round_name=ko_name,
+                cup_format=cup_cfg.format,
+                qualify_per_group=cup_cfg.qualify_per_group,
+                two_legs_rounds=cup_cfg.two_legs_rounds,
+                neutral_rounds=cup_cfg.neutral_rounds,
+                ko_bracket=_resolve_cup_bracket(cup_cfg.bracket, t_rows),
             )
             pos_count = 0
             if not outs:
