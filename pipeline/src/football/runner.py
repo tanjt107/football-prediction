@@ -625,7 +625,7 @@ def run_tune(db: Database, team_type: TeamType) -> None:
         )
 
 
-def run_backfill_calibration(db: Database, months: int = 36) -> None:
+def run_backfill_calibration(db: Database, months: int = 36, overwrite: bool = False) -> None:
     now = datetime.now(timezone.utc)
     cutoffs = [now - timedelta(days=30 * k) for k in range(months, 0, -1)]
     samples: list[tuple[datetime, list[float], int]] = []
@@ -658,12 +658,21 @@ def run_backfill_calibration(db: Database, months: int = 36) -> None:
                 samples.append((m.kickoff_at, [ph, pd, pa], match_outcome(m.home_goals, m.away_goals)))
                 preds.append((m.match_id, True, None, round(he, 3), round(ae, 3), round(ph, 4), round(pd, 4), round(pa, 4)))
     _save_calibration(db, samples, now)
+    conflict_sql = (
+        """on conflict (match_id, is_prematch) do update set
+          home_exp=excluded.home_exp, away_exp=excluded.away_exp,
+          prob_home=excluded.prob_home, prob_draw=excluded.prob_draw, prob_away=excluded.prob_away,
+          updated_at=now()
+        where public.match_predictions.run_id is null"""
+        if overwrite
+        else "on conflict (match_id, is_prematch) do nothing"
+    )
     for i in range(0, len(preds), 2000):
         db.executemany(
-            """
+            f"""
             insert into public.match_predictions (match_id, is_prematch, run_id, home_exp, away_exp, prob_home, prob_draw, prob_away, updated_at)
-            values (%s,%s,%s,%s,%s,%s,%s,%s,now()) on conflict (match_id, is_prematch) do nothing
+            values (%s,%s,%s,%s,%s,%s,%s,%s,now()) {conflict_sql}
             """,
             preds[i : i + 2000],
         )
-    logging.info("Backfilled %dm walk-forward calibration + history: %d matches saved", months, len(preds))
+    logging.info("Backfilled %dm walk-forward calibration + history: %d matches saved (overwrite=%s)", months, len(preds), overwrite)

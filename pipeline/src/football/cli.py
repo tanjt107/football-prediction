@@ -51,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "sync-hkjc-history":
             sync_hkjc_history(db, s.hkjc_proxy_url)
         if args.command == "backfill-calibration":
-            run_backfill_calibration(db)
+            run_backfill_calibration(db, overwrite=args.full)
         if args.command in ("check-alerts", "run-all"):
             try:
                 sync_champion_alerts(db, s.github_token, s.github_repository)

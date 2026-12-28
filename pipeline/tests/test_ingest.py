@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from football.ingest.footystats import normalize_match, select_seasons_to_sync
+from football.ingest.footystats import is_neutral_competition, normalize_match, select_seasons_to_sync
 from football.ingest.hkjc import is_women_match, match_hkjc_by_schedule, parse_hkjc_champion_odds, parse_hkjc_match
 from football.ingest.wikidata import _clean_zh
 
@@ -66,8 +66,24 @@ def test_normalize_footystats_match():
         season_id=500,
         season_year="2026/2027",
     )
-    assert row[0] == 99 and row[4] == 125877 and row[9] is True and row[10] == 2 and row[11] == 1
+    # FootyStats no_home_away=1 must NOT flip is_neutral unless the competition itself is neutral
+    assert row[0] == 99 and row[4] == 125877 and row[9] is False and row[10] == 2 and row[11] == 1
     assert row[12] == ["12", "85"] and row[14] == 1.85
+
+    row_neutral = normalize_match(
+        {"id": 100, "date_unix": 1798372800, "status": "incomplete", "homeID": 1, "awayID": 2},
+        league_id=10,
+        season_id=500,
+        season_year="2026",
+        is_neutral_league=True,
+    )
+    assert row_neutral[9] is True
+    assert is_neutral_competition("International World Cup") is True
+    assert is_neutral_competition("International FIFA World Cup 2026") is True
+    assert is_neutral_competition("International WC Qualification Europe") is False
+    assert is_neutral_competition("Europe UEFA Champions League") is False
+    assert is_neutral_competition("Argentina Primera División") is False
+    assert is_neutral_competition("England Community Shield") is True
 
 
 def test_select_seasons_to_sync():

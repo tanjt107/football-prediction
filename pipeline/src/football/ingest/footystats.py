@@ -12,6 +12,59 @@ from football.ingest import request_json
 
 BASE_URL = "https://api.football-data-api.com"
 _YEAR_RE = re.compile(r"(20\d{2})")
+_QUALIFIER_RE = re.compile(r"\bqualif", re.IGNORECASE)
+
+# FootyStats sets `no_home_away=1` on almost all cups, internationals, and league playoff rounds
+# even when played at home stadiums. Only single-host finals tournaments & neutral-site super cups
+# should disable home advantage.
+_NEUTRAL_EXACT = frozenset({
+    "International World Cup",
+    "International FIFA World Cup 2022 Qatar",
+    "International UEFA Euro Championship",
+    "International Copa America",
+    "International Africa Cup of Nations",
+    "International AFC Asian Cup",
+    "International CONCACAF Gold Cup",
+    "International Gulf Cup of Nations",
+    "International EAFF E1 Football Championship",
+    "International WC Qualification Intercontinental Playoffs",
+    "International FIFA Club World Cup",
+    "Europe UEFA Super Cup",
+    "England Community Shield",
+    "Spain Supercopa de Espana",
+    "Italy Supercoppa Italiana",
+    "France Trophee des Champions - Super Cup",
+    "Portugal Portuguese Super Cup",
+    "Argentina Supercopa Argentina",
+    "Japan Super Cup",
+    "Saudi Arabia Super Cup",
+    "Chile Super Cup",
+    "China Super Cup",
+    "Mexico Campeón de Campeones",
+})
+_NEUTRAL_SUBSTRINGS = (
+    "world cup",
+    "euro championship",
+    "copa america",
+    "africa cup of nations",
+    "asian cup",
+    "gold cup",
+    "gulf cup",
+    "eaff e1",
+    "intercontinental playoffs",
+    "club world cup",
+)
+
+
+def is_neutral_competition(league_name: str | None) -> bool:
+    if not league_name:
+        return False
+    if league_name in _NEUTRAL_EXACT:
+        return True
+    low = league_name.lower()
+    if _QUALIFIER_RE.search(low):
+        return False
+    return any(s in low for s in _NEUTRAL_SUBSTRINGS)
 
 
 def _get(client: httpx.Client, endpoint: str, params: dict[str, Any]) -> Any:
@@ -54,7 +107,13 @@ def select_seasons_to_sync(
     return latest_id, to_fetch
 
 
-def normalize_match(raw: dict[str, Any], league_id: int, season_id: int, season_year: str) -> tuple[Any, ...]:
+def normalize_match(
+    raw: dict[str, Any],
+    league_id: int,
+    season_id: int,
+    season_year: str,
+    is_neutral_league: bool = False,
+) -> tuple[Any, ...]:
     done = raw.get("status") == "complete"
     h_xg, a_xg = float(raw.get("team_a_xg") or 0), float(raw.get("team_b_xg") or 0)
     timings_ok = raw.get("goal_timings_recorded") == 1
@@ -69,7 +128,7 @@ def normalize_match(raw: dict[str, Any], league_id: int, season_id: int, season_
         str(raw.get("status", "incomplete")),
         int(raw["homeID"]),
         int(raw["awayID"]),
-        bool(raw.get("no_home_away")),
+        bool(is_neutral_league),
         raw.get("homeGoalCount") if done else None,
         raw.get("awayGoalCount") if done else None,
         raw.get("homeGoals") if timings_ok else None,
@@ -206,7 +265,7 @@ def ingest_footystats(db: Database, api_key: str, years_back: int = 5, full_sync
                       home_goal_timings = excluded.home_goal_timings, away_goal_timings = excluded.away_goal_timings,
                       home_xg = excluded.home_xg, away_xg = excluded.away_xg
                     """,
-                    [normalize_match(m, db_league_id, sid, s_year) for m in matches],
+                    [normalize_match(m, db_league_id, sid, s_year, is_neutral_competition(name)) for m in matches],
                 )
                 synced += 1
     logging.info("FootyStats synced %d seasons", synced)
