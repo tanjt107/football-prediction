@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Sequence
@@ -90,6 +91,7 @@ def tune_hyperparameters(
                 continue
             trial_params = best_params.model_copy(update={field: val})
             metrics = walk_forward_evaluate(matches, teams, eval_dates, trial_params, step_days)
+            logging.info("  trial %s=%s -> log_loss=%.5f rps=%.5f (n=%d)", field, val, metrics.log_loss, metrics.rps, metrics.matches_count)
             if metrics.matches_count > 0 and metrics.log_loss < best_metrics.log_loss:
                 best_params = trial_params
                 best_metrics = metrics

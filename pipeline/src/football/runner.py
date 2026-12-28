@@ -308,7 +308,7 @@ def run_tune(db: Database, team_type: Literal["Club", "International"]) -> None:
     _, current = _active_params(db, team_type)
     matches, teams = _load_inputs(db, team_type)
     outcome = tune_hyperparameters(matches, teams, current, [now - timedelta(days=30 * k) for k in range(12, 0, -1)])
-    logging.info("Tune %s: current=%.5f best=%.5f promote=%s", team_type, outcome.current_metrics.log_loss, outcome.best_metrics.log_loss, outcome.should_promote)
+    logging.info("Tune %s: current=%.5f best=%.5f promote=%s params=%s", team_type, outcome.current_metrics.log_loss, outcome.best_metrics.log_loss, outcome.should_promote, outcome.best_params.model_dump())
     if outcome.should_promote:
         db.execute("update public.model_config set is_active = false where team_type = %s and is_active", (team_type,))
         db.execute(
