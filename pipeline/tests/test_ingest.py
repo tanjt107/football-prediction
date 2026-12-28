@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from football.ingest.footystats import normalize_match, select_seasons_to_sync
-from football.ingest.hkjc import match_hkjc_by_schedule, parse_hkjc_match
+from football.ingest.hkjc import match_hkjc_by_schedule, parse_hkjc_champion_odds, parse_hkjc_match
 from football.ingest.wikidata import _clean_zh
 
 
@@ -94,3 +94,47 @@ def test_clean_zh_strips_suffix():
     assert _clean_zh("理文足球會") == "理文"
     assert _clean_zh("香港足球代表隊") == "香港"
     assert _clean_zh("南通支云足球俱乐部") in ("南通支雲", "南通支云")
+
+
+def test_parse_hkjc_champion_odds():
+    raw = [
+        {
+            "id": "50071337",
+            "code": "EPL",
+            "name_en": "English Premier League",
+            "name_ch": "英格蘭超級聯賽",
+            "foPools": [
+                {
+                    "id": "2193205018",
+                    "oddsType": "CHP",
+                    "status": "SELLINGSTARTED",
+                    "name_en": "Winner",
+                    "name_ch": "冠軍",
+                    "lines": [
+                        {
+                            "combinations": [
+                                {
+                                    "combId": "1",
+                                    "status": "AVAILABLE",
+                                    "currentOdds": "1.90",
+                                    "selections": [{"selId": "50002023", "name_en": "Manchester City", "name_ch": "曼城"}],
+                                },
+                                {
+                                    "combId": "2",
+                                    "status": "ELIMINATED",
+                                    "currentOdds": "RFD",
+                                    "selections": [{"selId": "50000513", "name_en": "Bradford", "name_ch": "巴拉福特"}],
+                                },
+                            ]
+                        }
+                    ],
+                }
+            ],
+        }
+    ]
+    rows = parse_hkjc_champion_odds(raw)
+    assert len(rows) == 2
+    assert rows[0]["hkjc_tournament_code"] == "EPL"
+    assert rows[0]["hkjc_selection_id"] == "50002023"
+    assert rows[0]["odds"] == 1.90
+    assert rows[1]["odds"] is None and rows[1]["selection_status"] == "ELIMINATED"

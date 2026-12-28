@@ -125,6 +125,61 @@ _TEAM_LIST_QUERY = """query teamList {
   }
 }"""
 
+_CHAMPION_QUERY = """
+ query tournamentList($fbOddsTypes: [FBOddsType]!, $tournId: String, $tournProfileId: String, $subType: Int, $tournIds: [String]) {
+ tournaments(fbOddsTypes: $fbOddsTypes, tournId: $tournId, tournProfileId: $tournProfileId, subType: $subType, tournIds: $tournIds) {
+ id
+ nameProfileId
+ frontEndId
+ code
+ sequence
+ name_en
+ name_ch
+ isInteractiveServiceAvailable
+ poolInfo {
+ normalPools
+ inplayPools
+ sellingPools
+ }
+ foPools(fbOddsTypes: $fbOddsTypes) {
+ id
+ instNo
+ oddsType
+ status
+ name_en
+ name_ch
+ inplay
+ expectedSuspendDateTime
+ chpType
+ lines {
+ lineId
+ status
+ combinations {
+ combId
+ str
+ status
+ currentOdds
+ selections {
+ selId
+ name_en
+ name_ch
+ str
+ sequence
+ }
+ }
+ }
+ match {
+ id
+ status
+ homeTeam {
+ name_en
+ }
+ }
+ }
+ }
+ }
+ """
+
 _RESULTS_QUERY = """
     query matchResults($startDate: String, $endDate: String, $startIndex: Int,$endIndex: Int,$teamId: String) {
       timeOffset {
@@ -242,6 +297,98 @@ def fetch_hkjc_matches(proxy_url: str = "") -> list[dict[str, Any]]:
     return [parse_hkjc_match(m) for m in raw]
 
 
+def parse_hkjc_champion_odds(raw_tournaments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for trn in raw_tournaments or []:
+        tid = str(trn.get("id") or "")
+        tcode = str(trn.get("code") or "") or None
+        for pool in trn.get("foPools") or []:
+            if pool.get("oddsType") != "CHP":
+                continue
+            pid = str(pool.get("id") or "")
+            if not pid:
+                continue
+            for line in pool.get("lines") or []:
+                for combo in line.get("combinations") or []:
+                    sels = combo.get("selections") or []
+                    sel = sels[0] if sels else {}
+                    sid = str(sel.get("selId") or combo.get("combId") or "")
+                    if not sid:
+                        continue
+                    raw_odds = combo.get("currentOdds")
+                    try:
+                        odds = float(raw_odds) if raw_odds not in (None, "", "RFD", "SCR") else None
+                    except (TypeError, ValueError):
+                        odds = None
+                    rows.append({
+                        "hkjc_pool_id": pid,
+                        "hkjc_selection_id": sid,
+                        "hkjc_tournament_id": tid,
+                        "hkjc_tournament_code": tcode,
+                        "tournament_name_en": trn.get("name_en"),
+                        "tournament_name_zh": trn.get("name_ch"),
+                        "pool_name_en": pool.get("name_en"),
+                        "pool_name_zh": pool.get("name_ch"),
+                        "pool_status": pool.get("status"),
+                        "selection_name_en": sel.get("name_en"),
+                        "selection_name_zh": sel.get("name_ch"),
+                        "selection_status": combo.get("status"),
+                        "odds": odds,
+                    })
+    return rows
+
+
+def fetch_hkjc_champion_odds(proxy_url: str = "") -> list[dict[str, Any]]:
+    data = _post_gql(proxy_url, {
+        "query": _CHAMPION_QUERY,
+        "variables": {"fbOddsTypes": ["CHP"], "tournId": None, "tournProfileId": None, "subType": 0, "tournIds": None},
+    })
+    raw = data.get("tournaments") or []
+    parsed = parse_hkjc_champion_odds(raw)
+    logging.info("HKJC CHP fetched %d tournaments, %d selections", len(raw), len(parsed))
+    return parsed
+
+
+def ingest_hkjc_champion_odds(db: Database, proxy_url: str = "") -> int:
+    parsed = fetch_hkjc_champion_odds(proxy_url)
+    if not parsed:
+        return 0
+    snap_date = datetime.now(timezone(timedelta(hours=8))).date()
+    lg_map = {r["hkjc_id"]: int(r["id"]) for r in db.fetch_all("select id, hkjc_id from public.leagues where hkjc_id is not null")}
+    tm_map = {r["hkjc_id"]: int(r["id"]) for r in db.fetch_all("select id, hkjc_id from public.teams where hkjc_id is not null")}
+    rows = [
+        (
+            snap_date, r["hkjc_pool_id"], r["hkjc_selection_id"], r["hkjc_tournament_id"], r["hkjc_tournament_code"],
+            r["tournament_name_en"], r["tournament_name_zh"], lg_map.get(r["hkjc_tournament_code"]),
+            r["pool_name_en"], r["pool_name_zh"], r["pool_status"],
+            r["selection_name_en"], r["selection_name_zh"], tm_map.get(r["hkjc_selection_id"]),
+            r["selection_status"], r["odds"],
+        )
+        for r in parsed
+    ]
+    count = db.executemany(
+        """
+        insert into public.hkjc_champion_odds
+          (snapshot_date, hkjc_pool_id, hkjc_selection_id, hkjc_tournament_id, hkjc_tournament_code,
+           tournament_name_en, tournament_name_zh, league_id,
+           pool_name_en, pool_name_zh, pool_status,
+           selection_name_en, selection_name_zh, team_id,
+           selection_status, odds, updated_at)
+        values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now())
+        on conflict (snapshot_date, hkjc_pool_id, hkjc_selection_id) do update set
+          league_id = coalesce(excluded.league_id, public.hkjc_champion_odds.league_id),
+          team_id = coalesce(excluded.team_id, public.hkjc_champion_odds.team_id),
+          pool_status = excluded.pool_status,
+          selection_status = excluded.selection_status,
+          odds = excluded.odds,
+          updated_at = now()
+        """,
+        rows,
+    )
+    logging.info("Upserted %d HKJC champion odds rows for %s", count, snap_date)
+    return count
+
+
 def sync_hkjc_team_names(db: Database, proxy_url: str = "") -> int:
     teams = _post_gql(proxy_url, {"query": _TEAM_LIST_QUERY, "operationName": "teamList"}).get("teamList") or []
     if not teams:
@@ -311,6 +458,10 @@ def _apply_links(db: Database, tm_updates: dict[int, tuple[str, str | None]], lg
 
 def ingest_hkjc(db: Database, proxy_url: str = "") -> int:
     sync_hkjc_team_names(db, proxy_url)
+    try:
+        ingest_hkjc_champion_odds(db, proxy_url)
+    except Exception as exc:
+        logging.warning("HKJC champion odds ingest skipped: %s", exc)
     parsed = fetch_hkjc_matches(proxy_url)
     if not parsed:
         return 0
