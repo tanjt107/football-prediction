@@ -77,7 +77,12 @@ export function MatchupView({ data }: { data: RankingsData }) {
             {teamType === "Club" ? (
               <select
                 value={s.lg}
-                onChange={(e) => { s.setLg(e.target.value); }}
+                onChange={(e) => {
+                  const lg = e.target.value;
+                  s.setLg(lg);
+                  const next = lg ? allTeams.filter((r) => r.league_en === lg) : allTeams;
+                  if (next[0]) s.set(next[0].team_id);
+                }}
                 className="field w-full"
               >
                 <option value="">{t("allLeagues")}</option>

@@ -24,11 +24,15 @@ def test_score_matrix_handicap_and_kelly():
     assert np.isclose(ph + pd + pa, 1.0, atol=1e-9)
     assert ph > pa
 
-    # Asian handicap +0.5 means home wins on win or draw
-    ah_h, ah_d, ah_a = match_probs(1.6, 1.1, "+0.5", -0.06)
+    # Asian handicap +0.5 means home wins on win or draw; brackets/spaces are tolerated
+    ah_h, ah_d, ah_a = match_probs(1.6, 1.1, "[+0.5]", -0.06)
     assert np.isclose(ah_h, ph + pd, atol=1e-9)
     assert np.isclose(ah_d, 0.0, atol=1e-9)
     assert np.isclose(ah_a, pa, atol=1e-9)
+
+    # Integer Asian handicap (0.0 DNB): conditional no-push win prob sums to 1 across H/A
+    dnb_h, dnb_p, dnb_a = match_probs(1.6, 1.1, "0.0", -0.06)
+    assert dnb_p > 0.15 and np.isclose(dnb_h / (dnb_h + dnb_a) + dnb_a / (dnb_h + dnb_a), 1.0, atol=1e-9)
 
     edge, stake = kelly_fraction(0.55, 2.1, fraction=0.25, max_stake=0.05)
     assert edge > 0 and 0 < stake <= 0.05

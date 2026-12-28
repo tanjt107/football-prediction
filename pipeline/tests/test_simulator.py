@@ -112,3 +112,10 @@ def test_simulate_cup_swiss_and_groups():
     assert cols4 == ["r16", "qf", "sf", "final", "winner"]
     assert {o.group for o in outs4} == {"East", "West"}
     assert np.isclose(sum(o.rounds.get("winner", 0.0) for o in outs4), 1.0, atol=2e-2)
+
+    # Drawn single-tie Final
+    cols5, outs5 = simulate_cup(g_teams, g_matches, groups, 0.3, 0.12, -0.05, n_sims=500, seed=7, ko_matches=[SimMatch(1, 2, is_neutral=True)], ko_round_name="Final")
+    assert cols5 == ["final", "winner"]
+    by_id5 = {o.team_id: o for o in outs5}
+    assert by_id5[1].rounds.get("final") == 1.0 and by_id5[2].rounds.get("final") == 1.0
+    assert np.isclose(by_id5[1].rounds.get("winner", 0.0) + by_id5[2].rounds.get("winner", 0.0), 1.0, atol=1e-2)

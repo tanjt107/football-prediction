@@ -8,8 +8,8 @@ Automated football ratings, match probability forecasts, league & cup Monte Carl
 
 - **Database (`supabase/migrations/`)**: Clean Postgres schema with public read-only RLS (`anon`/`authenticated` `SELECT` only).
 - **Pipeline (`pipeline/`)**: Lean Python 3.12 package:
-  - **Ingestion**: FootyStats (paginated 5-year auto-backfill + smart 3-day delta sync + cup stage tables), HKJC GraphQL live HAD/HDC odds + `teamList` + peak-date historical schedule matcher, and Wikidata `P7223`/`P7441` crest & HK Traditional Chinese enricher.
-  - **Math Model**: Auto-calibrated xG & late-goal adjustment, hierarchical Dixon-Coles multiplicative Poisson MLE with exponential time decay, competition-tier weighting, BFS isolated-league detection, vectorized 10,000-run league & Swiss/group/knockout cup simulator, calibration metrics (Log-loss / RPS / Brier), and monthly walk-forward tuning with `0.0005` guardrail.
+  - **Ingestion**: FootyStats (paginated 5-year auto-backfill + smart 3-day delta sync + cup stage tables), HKJC GraphQL live HAD/HDC & champion (CHP) odds + `teamList` + peak-date historical schedule matcher, and Wikidata `P7223`/`P7441` crest & HK Traditional Chinese enricher.
+  - **Math Model**: Auto-calibrated xG targets, hierarchical Dixon-Coles multiplicative Poisson MLE with exponential time decay, competition-tier weighting, post-L2 `rating_scale` debiasing, BFS isolated-league detection, vectorized 10,000-run league & Swiss/group/knockout cup simulator, calibration metrics (Log-loss / RPS / Brier), and monthly walk-forward tuning with `0.0005` guardrail.
 - **Automation (`.github/workflows/`)**:
   - `pipeline.yml`: Hourly (`:17`) delta sync + weekly Monday `03:37` UTC active-season refresh + manual `workflow_dispatch`.
   - `tune.yml`: Monthly walk-forward hyperparameter tuning.

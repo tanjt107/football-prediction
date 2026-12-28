@@ -3,12 +3,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import logging
 import re
-import time
 from typing import Any
 
 import httpx
 
 from football.db import Database
+from football.ingest import request_json
 
 BASE_URL = "https://api.football-data-api.com"
 _YEAR_RE = re.compile(r"(20\d{2})")
@@ -17,19 +17,7 @@ _YEAR_RE = re.compile(r"(20\d{2})")
 def _get(client: httpx.Client, endpoint: str, params: dict[str, Any]) -> Any:
     page, rows = 1, []
     while True:
-        for attempt in range(4):
-            try:
-                res = client.get(f"{BASE_URL}/{endpoint}", params={**params, "page": page}, timeout=30.0)
-                if res.status_code in (429, 500, 502, 503, 504) and attempt < 3:
-                    time.sleep(2 ** attempt)
-                    continue
-                res.raise_for_status()
-                break
-            except httpx.TransportError:
-                if attempt == 3:
-                    raise
-                time.sleep(2 ** attempt)
-        body = res.json()
+        body = request_json("GET", f"{BASE_URL}/{endpoint}", client=client, params={**params, "page": page}, attempts=4)
         data = body.get("data", [])
         if not isinstance(data, list):
             return data
@@ -182,7 +170,7 @@ def ingest_footystats(db: Database, api_key: str, years_back: int = 5, full_sync
                     [
                         (
                             int(t["id"]),
-                            str(t.get("country")) if ltype == "International" and ("national team" in str(t.get("name", "")).lower() or str(t.get("cleanName") or "").lower() == str(t.get("country") or "").lower()) else str(t["id"]),
+                            str(t["country"]) if ltype == "International" and t.get("country") and ("national team" in str(t.get("name", "")).lower() or str(t.get("cleanName") or "").lower() == str(t["country"]).lower()) else str(t["id"]),
                             ltype, str(t.get("country") or country), db_league_id if is_league else None,
                             str(t.get("cleanName") or t.get("english_name") or t["name"]),
                         )

@@ -45,7 +45,7 @@ def lookup_wikidata(
     kind: str,
     state: dict[str, bool],
     known_tm_id: str | None = None,
-) -> tuple[str | None, str | None]:
+) -> tuple[str | None, str | None] | None:
     prop = "P7441" if kind == "League" else "P7223"
     if kind == "International":
         query = f"{name} national football team"
@@ -56,14 +56,20 @@ def lookup_wikidata(
 
     try:
         r1 = _wd_get(client, {"action": "query", "list": "search", "srsearch": query, "srlimit": 5}, state)
-        qids = [h["title"] for h in (((r1 or {}).get("query") or {}).get("search") or [])]
+        if state["throttled"] or r1 is None:
+            return None
+        qids = [h["title"] for h in ((r1.get("query") or {}).get("search") or [])]
+        if not qids:
+            return None, None
         r2 = _wd_get(
             client,
             {"action": "wbgetentities", "ids": "|".join(qids), "props": "claims|labels", "languages": "en|zh-hk|zh-hant|zh-tw|zh"},
             state,
-        ) if qids else None
+        )
+        if state["throttled"] or r2 is None:
+            return None
         for qid in qids:
-            ent = ((r2 or {}).get("entities") or {}).get(qid) or {}
+            ent = (r2.get("entities") or {}).get(qid) or {}
             claims = ent.get("claims", {}).get(prop) or []
             if not claims or not (val := claims[0].get("mainsnak", {}).get("datavalue", {}).get("value")):
                 continue
@@ -78,7 +84,7 @@ def lookup_wikidata(
             zh_raw = next((labels[k]["value"] for k in ("zh-hk", "zh-hant", "zh-tw", "zh") if k in labels), None)
             return tm_val, (zh_raw if kind == "League" else _clean_zh(zh_raw))
     except Exception:
-        return None, None
+        return None
     return None, None
 
 
@@ -118,8 +124,9 @@ def enrich_from_wikidata(db: Database, limit: int = 50) -> tuple[int, int]:
         for lg in leagues:
             if state["throttled"]:
                 break
-            tm_id, zh = lookup_wikidata(wd, lg["footystats_name"], lg["country"] or "", "League", state, lg["transfermarkt_id"])
-            lg_rows.append((tm_id, zh, int(lg["id"])))
+            hit = lookup_wikidata(wd, lg["footystats_name"], lg["country"] or "", "League", state, lg["transfermarkt_id"])
+            if hit is not None:
+                lg_rows.append((hit[0], hit[1], int(lg["id"])))
         if lg_rows:
             db.executemany(
                 "update public.leagues set transfermarkt_id = coalesce(transfermarkt_id, %s), name_zh = coalesce(name_zh, %s), ai_verified_at = now() where id = %s",
@@ -147,9 +154,10 @@ def enrich_from_wikidata(db: Database, limit: int = 50) -> tuple[int, int]:
             if state["throttled"]:
                 break
             known = str(t["transfermarkt_id"]) if t["transfermarkt_id"] else None
-            tm_id, zh = lookup_wikidata(wd, t["name_en"], t["country"] or "", t["type"], state, known)
-            tm_int = int(tm_id) if tm_id and tm_id.isdigit() else None
-            tm_rows.append((tm_int, zh, int(t["id"])))
+            hit = lookup_wikidata(wd, t["name_en"], t["country"] or "", t["type"], state, known)
+            if hit is not None:
+                tm_int = int(hit[0]) if hit[0] and hit[0].isdigit() else None
+                tm_rows.append((tm_int, hit[1], int(t["id"])))
         if tm_rows:
             db.executemany(
                 "update public.teams set transfermarkt_id = coalesce(transfermarkt_id, %s), name_zh = coalesce(name_zh, %s), ai_verified_at = now() where id = %s",

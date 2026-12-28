@@ -29,6 +29,12 @@ DEFAULT_PARAMS: dict[Literal["Club", "International"], ModelParams] = {
     ),
 }
 
+# (min_team_matches, min_league_bridges) per team_type
+SOLVER_THRESHOLDS: dict[Literal["Club", "International"], tuple[int, int]] = {
+    "Club": (8, 4),
+    "International": (3, 1),
+}
+
 LEAGUE_SIM_DEFAULTS: dict[str, dict[str, int | str]] = {
     "Hong Kong Hong Kong Premier League": {"top_spots": 1, "relegation_spots": 1},
     "England Premier League": {"top_spots": 4, "relegation_spots": 3},

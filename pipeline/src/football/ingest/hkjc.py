@@ -3,12 +3,12 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 import logging
-import time
 from typing import Any
 
 import httpx
 
 from football.db import Database
+from football.ingest import request_json
 
 HKJC_URL = "https://info.cld.hkjc.com/graphql/base/"
 
@@ -235,22 +235,23 @@ _RESULTS_QUERY = """
 
 def _post_gql(proxy_url: str, payload: dict[str, Any], client: httpx.Client | None = None) -> dict[str, Any]:
     url = proxy_url.strip() or HKJC_URL
-    for attempt in range(3):
-        try:
-            res = client.post(url, json=payload) if client else httpx.post(url, headers={"content-type": "application/json"}, json=payload, timeout=25.0)
-            if res.status_code in (429, 500, 502, 503, 504) and attempt < 2:
-                time.sleep(2 ** (attempt + 1))
-                continue
-            res.raise_for_status()
-            body = res.json()
-            if body.get("errors"):
-                logging.warning("HKJC GraphQL errors: %s", body["errors"])
-            return body.get("data") or {}
-        except httpx.TransportError:
-            if attempt == 2:
-                raise
-            time.sleep(2 ** (attempt + 1))
-    return {}
+    body = request_json(
+        "POST", url, client=client, json=payload,
+        headers=None if client else {"content-type": "application/json"},
+        attempts=3, backoff_shift=1, timeout=25.0,
+    )
+    if body.get("errors"):
+        logging.warning("HKJC GraphQL errors: %s", body["errors"])
+    return body.get("data") or {}
+
+
+def _parse_odds(raw: Any) -> float | None:
+    if raw in (None, "", "RFD", "SCR"):
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
 
 
 def parse_hkjc_match(raw: dict[str, Any]) -> dict[str, Any]:
@@ -258,7 +259,7 @@ def parse_hkjc_match(raw: dict[str, Any]) -> dict[str, Any]:
     for pool in raw.get("foPools") or []:
         otype = pool.get("oddsType")
         for line in pool.get("lines") or []:
-            combos = {str(c["str"]): float(c["currentOdds"]) for c in (line.get("combinations") or []) if c.get("currentOdds")}
+            combos = {str(c["str"]): val for c in (line.get("combinations") or []) if (val := _parse_odds(c.get("currentOdds"))) is not None}
             if otype == "HAD":
                 had.update(combos)
             elif otype == "HDC" and (line.get("main") or hdc_line is None):
@@ -303,23 +304,14 @@ def parse_hkjc_champion_odds(raw_tournaments: list[dict[str, Any]]) -> list[dict
         tid = str(trn.get("id") or "")
         tcode = str(trn.get("code") or "") or None
         for pool in trn.get("foPools") or []:
-            if pool.get("oddsType") != "CHP":
-                continue
-            pid = str(pool.get("id") or "")
-            if not pid:
+            if pool.get("oddsType") != "CHP" or not (pid := str(pool.get("id") or "")):
                 continue
             for line in pool.get("lines") or []:
                 for combo in line.get("combinations") or []:
                     sels = combo.get("selections") or []
                     sel = sels[0] if sels else {}
-                    sid = str(sel.get("selId") or combo.get("combId") or "")
-                    if not sid:
+                    if not (sid := str(sel.get("selId") or combo.get("combId") or "")):
                         continue
-                    raw_odds = combo.get("currentOdds")
-                    try:
-                        odds = float(raw_odds) if raw_odds not in (None, "", "RFD", "SCR") else None
-                    except (TypeError, ValueError):
-                        odds = None
                     rows.append({
                         "hkjc_pool_id": pid,
                         "hkjc_selection_id": sid,
@@ -333,7 +325,7 @@ def parse_hkjc_champion_odds(raw_tournaments: list[dict[str, Any]]) -> list[dict
                         "selection_name_en": sel.get("name_en"),
                         "selection_name_zh": sel.get("name_ch"),
                         "selection_status": combo.get("status"),
-                        "odds": odds,
+                        "odds": _parse_odds(combo.get("currentOdds")),
                     })
     return rows
 
@@ -349,17 +341,29 @@ def fetch_hkjc_champion_odds(proxy_url: str = "") -> list[dict[str, Any]]:
     return parsed
 
 
-def ingest_hkjc_champion_odds(db: Database, proxy_url: str = "") -> int:
+def _load_hkjc_maps(db: Database) -> tuple[dict[str, int], dict[str, int]]:
+    lg_map = {r["hkjc_id"]: int(r["id"]) for r in db.fetch_all("select id, hkjc_id from public.leagues where hkjc_id is not null")}
+    tm_map = {r["hkjc_id"]: int(r["id"]) for r in db.fetch_all("select id, hkjc_id from public.teams where hkjc_id is not null")}
+    return lg_map, tm_map
+
+
+def ingest_hkjc_champion_odds(
+    db: Database,
+    proxy_url: str = "",
+    lg_map: dict[str, int] | None = None,
+    tm_map: dict[str, int] | None = None,
+) -> int:
     parsed = fetch_hkjc_champion_odds(proxy_url)
     if not parsed:
         return 0
     snap_date = datetime.now(timezone(timedelta(hours=8))).date()
-    lg_map = {r["hkjc_id"]: int(r["id"]) for r in db.fetch_all("select id, hkjc_id from public.leagues where hkjc_id is not null")}
-    tm_map = {r["hkjc_id"]: int(r["id"]) for r in db.fetch_all("select id, hkjc_id from public.teams where hkjc_id is not null")}
+    if lg_map is None or tm_map is None:
+        lg_map, tm_map = _load_hkjc_maps(db)
     rows = [
         (
             snap_date, r["hkjc_pool_id"], r["hkjc_selection_id"], r["hkjc_tournament_id"], r["hkjc_tournament_code"],
-            r["tournament_name_en"], r["tournament_name_zh"], lg_map.get(r["hkjc_tournament_code"]),
+            r["tournament_name_en"], r["tournament_name_zh"],
+            lg_map.get(r["hkjc_tournament_code"] or "") or lg_map.get(r["hkjc_tournament_id"]),
             r["pool_name_en"], r["pool_name_zh"], r["pool_status"],
             r["selection_name_en"], r["selection_name_zh"], tm_map.get(r["hkjc_selection_id"]),
             r["selection_status"], r["odds"],
@@ -458,67 +462,66 @@ def _apply_links(db: Database, tm_updates: dict[int, tuple[str, str | None]], lg
 
 def ingest_hkjc(db: Database, proxy_url: str = "") -> int:
     sync_hkjc_team_names(db, proxy_url)
+    lg_map, tm_map = _load_hkjc_maps(db)
+    parsed = fetch_hkjc_matches(proxy_url)
+    count = 0
+    if parsed:
+        now = datetime.now(timezone.utc)
+        window_matches = _load_match_window(db, now - timedelta(days=3), now + timedelta(days=14))
+        by_pair: dict[tuple[int, int], list[dict[str, Any]]] = {}
+        for w in window_matches:
+            by_pair.setdefault((int(w["home_team_id"]), int(w["away_team_id"])), []).append(w)
+
+        rows, tm_updates, lg_updates = [], {}, {}
+        for m in parsed:
+            hid, aid, lid = tm_map.get(m["hkjc_home_id"]), tm_map.get(m["hkjc_away_id"]), lg_map.get(m["hkjc_tournament_id"])
+            hit = next((w for w in by_pair.get((hid, aid), ()) if abs((w["kickoff_at"] - m["kickoff_at"]).total_seconds()) < 172800), None) if hid and aid else None
+            if not hit and (hit := match_hkjc_by_schedule(m, window_matches, hid, aid)):
+                if not hid and m["hkjc_home_id"]:
+                    hid = int(hit["home_team_id"])
+                    tm_map[m["hkjc_home_id"]] = hid
+                    tm_updates[hid] = (m["hkjc_home_id"], m["home_name_zh"])
+                if not aid and m["hkjc_away_id"]:
+                    aid = int(hit["away_team_id"])
+                    tm_map[m["hkjc_away_id"]] = aid
+                    tm_updates[aid] = (m["hkjc_away_id"], m["away_name_zh"])
+            if hit and not lid and m["hkjc_tournament_id"]:
+                lid = int(hit["league_id"])
+                lg_map[m["hkjc_tournament_id"]] = lid
+                lg_updates[lid] = (m["hkjc_tournament_id"], m["tournament_name_zh"])
+            rows.append((
+                m["hkjc_match_id"], int(hit["id"]) if hit else None, lid, hid, aid, m["kickoff_at"],
+                m["hkjc_tournament_id"], m["tournament_name_en"], m["tournament_name_zh"],
+                m["hkjc_home_id"], m["home_name_en"], m["home_name_zh"],
+                m["hkjc_away_id"], m["away_name_en"], m["away_name_zh"],
+                m["is_neutral"], m["had_h"], m["had_d"], m["had_a"], m["hdc_line"], m["hdc_h"], m["hdc_a"],
+            ))
+
+        _apply_links(db, tm_updates, lg_updates)
+        count = db.executemany(
+            """
+            insert into public.hkjc_odds
+              (hkjc_match_id, match_id, league_id, home_team_id, away_team_id, kickoff_at,
+               hkjc_tournament_id, tournament_name_en, tournament_name_zh,
+               hkjc_home_id, home_name_en, home_name_zh, hkjc_away_id, away_name_en, away_name_zh,
+               is_neutral, had_h, had_d, had_a, hdc_line, hdc_h, hdc_a, updated_at)
+            values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now())
+            on conflict (hkjc_match_id) do update set
+              match_id = coalesce(excluded.match_id, public.hkjc_odds.match_id),
+              league_id = coalesce(excluded.league_id, public.hkjc_odds.league_id),
+              home_team_id = coalesce(excluded.home_team_id, public.hkjc_odds.home_team_id),
+              away_team_id = coalesce(excluded.away_team_id, public.hkjc_odds.away_team_id),
+              had_h = excluded.had_h, had_d = excluded.had_d, had_a = excluded.had_a,
+              hdc_line = excluded.hdc_line, hdc_h = excluded.hdc_h, hdc_a = excluded.hdc_a, updated_at = now()
+            """,
+            rows,
+        )
+        logging.info("Upserted %d HKJC odds rows", count)
+
     try:
-        ingest_hkjc_champion_odds(db, proxy_url)
+        ingest_hkjc_champion_odds(db, proxy_url, lg_map=lg_map, tm_map=tm_map)
     except Exception as exc:
         logging.warning("HKJC champion odds ingest skipped: %s", exc)
-    parsed = fetch_hkjc_matches(proxy_url)
-    if not parsed:
-        return 0
-
-    now = datetime.now(timezone.utc)
-    lg_map = {r["hkjc_id"]: int(r["id"]) for r in db.fetch_all("select id, hkjc_id from public.leagues where hkjc_id is not null")}
-    tm_map = {r["hkjc_id"]: int(r["id"]) for r in db.fetch_all("select id, hkjc_id from public.teams where hkjc_id is not null")}
-    window_matches = _load_match_window(db, now - timedelta(days=3), now + timedelta(days=14))
-    by_pair: dict[tuple[int, int], list[dict[str, Any]]] = {}
-    for w in window_matches:
-        by_pair.setdefault((int(w["home_team_id"]), int(w["away_team_id"])), []).append(w)
-
-    rows, tm_updates, lg_updates = [], {}, {}
-    for m in parsed:
-        hid, aid, lid = tm_map.get(m["hkjc_home_id"]), tm_map.get(m["hkjc_away_id"]), lg_map.get(m["hkjc_tournament_id"])
-        hit = next((w for w in by_pair.get((hid, aid), ()) if abs((w["kickoff_at"] - m["kickoff_at"]).total_seconds()) < 172800), None) if hid and aid else None
-        if not hit and (hit := match_hkjc_by_schedule(m, window_matches, hid, aid)):
-            if not hid and m["hkjc_home_id"]:
-                hid = int(hit["home_team_id"])
-                tm_map[m["hkjc_home_id"]] = hid
-                tm_updates[hid] = (m["hkjc_home_id"], m["home_name_zh"])
-            if not aid and m["hkjc_away_id"]:
-                aid = int(hit["away_team_id"])
-                tm_map[m["hkjc_away_id"]] = aid
-                tm_updates[aid] = (m["hkjc_away_id"], m["away_name_zh"])
-        if hit and not lid and m["hkjc_tournament_id"]:
-            lid = int(hit["league_id"])
-            lg_map[m["hkjc_tournament_id"]] = lid
-            lg_updates[lid] = (m["hkjc_tournament_id"], m["tournament_name_zh"])
-        rows.append((
-            m["hkjc_match_id"], int(hit["id"]) if hit else None, lid, hid, aid, m["kickoff_at"],
-            m["hkjc_tournament_id"], m["tournament_name_en"], m["tournament_name_zh"],
-            m["hkjc_home_id"], m["home_name_en"], m["home_name_zh"],
-            m["hkjc_away_id"], m["away_name_en"], m["away_name_zh"],
-            m["is_neutral"], m["had_h"], m["had_d"], m["had_a"], m["hdc_line"], m["hdc_h"], m["hdc_a"],
-        ))
-
-    _apply_links(db, tm_updates, lg_updates)
-    count = db.executemany(
-        """
-        insert into public.hkjc_odds
-          (hkjc_match_id, match_id, league_id, home_team_id, away_team_id, kickoff_at,
-           hkjc_tournament_id, tournament_name_en, tournament_name_zh,
-           hkjc_home_id, home_name_en, home_name_zh, hkjc_away_id, away_name_en, away_name_zh,
-           is_neutral, had_h, had_d, had_a, hdc_line, hdc_h, hdc_a, updated_at)
-        values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now())
-        on conflict (hkjc_match_id) do update set
-          match_id = coalesce(excluded.match_id, public.hkjc_odds.match_id),
-          league_id = coalesce(excluded.league_id, public.hkjc_odds.league_id),
-          home_team_id = coalesce(excluded.home_team_id, public.hkjc_odds.home_team_id),
-          away_team_id = coalesce(excluded.away_team_id, public.hkjc_odds.away_team_id),
-          had_h = excluded.had_h, had_d = excluded.had_d, had_a = excluded.had_a,
-          hdc_line = excluded.hdc_line, hdc_h = excluded.hdc_h, hdc_a = excluded.hdc_a, updated_at = now()
-        """,
-        rows,
-    )
-    logging.info("Upserted %d HKJC odds rows", count)
     return count
 
 

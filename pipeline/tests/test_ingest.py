@@ -36,6 +36,11 @@ def test_parse_hkjc_match_had_hdc_and_neutral():
     assert parsed["had_h"] == 2.10 and parsed["had_d"] == 3.40 and parsed["had_a"] == 3.10
     assert parsed["hdc_line"] == "-0.5/-1.0" and parsed["hdc_h"] == 1.95
 
+    # Refunded / scratched odds should be parsed as None rather than raising ValueError
+    raw_rfd = {**raw, "foPools": [{"oddsType": "HAD", "lines": [{"combinations": [{"str": "H", "currentOdds": "RFD"}, {"str": "D", "currentOdds": "SCR"}, {"str": "A", "currentOdds": "2.50"}]}]}]}
+    parsed_rfd = parse_hkjc_match(raw_rfd)
+    assert parsed_rfd["had_h"] is None and parsed_rfd["had_d"] is None and parsed_rfd["had_a"] == 2.50
+
 
 def test_normalize_footystats_match():
     row = normalize_match(

@@ -60,7 +60,7 @@ function RatingChart({ points }: { points: HistoryPoint[] }) {
     setHoverIdx(best);
   };
 
-  const active = hoverIdx != null ? coords[hoverIdx] : null;
+  const active = hoverIdx != null ? (coords[hoverIdx] ?? null) : null;
   const tooltipLeft = active ? (active.cx / W) * 100 : 0;
   const flipTooltip = tooltipLeft > 62;
 
@@ -184,8 +184,9 @@ export function TeamDetailView({ data }: { data: TeamDetailData }) {
   const defaultStart = useMemo(() => {
     if (!latest) return "";
     const oneYearAgo = new Date(new Date(latest.date).getTime() - 365 * 86400_000).toISOString().slice(0, 10);
-    return minDate && oneYearAgo < minDate ? minDate : oneYearAgo;
-  }, [latest, minDate]);
+    const start = minDate && oneYearAgo < minDate ? minDate : oneYearAgo;
+    return data.history.filter((h) => h.date >= start).length >= 2 ? start : minDate;
+  }, [data.history, latest, minDate]);
 
   const [startDate, setStartDate] = useState<string>(defaultStart);
 

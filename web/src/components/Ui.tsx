@@ -31,7 +31,7 @@ export function Tabs<T extends string>({
   onChange: (v: T) => void;
 }) {
   return (
-    <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-1 dark:border-slate-800 dark:bg-slate-900">
+    <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-1 dark:border-slate-800 dark:bg-slate-900">
       {options.map((o) => (
         <button
           key={o.value}
@@ -51,8 +51,8 @@ export function Tabs<T extends string>({
 }
 
 export function LeagueLogo({ id, name, size = 18 }: { id: string | null; name: string; size?: number }) {
-  const [failed, setFailed] = useState(false);
-  if (!id || failed) return null;
+  const [failedId, setFailedId] = useState<string | null>(null);
+  if (!id || failedId === id) return null;
   return (
     <img
       src={`https://img.a.transfermarkt.technology/logo/medium/${id.toLowerCase()}.png`}
@@ -60,7 +60,7 @@ export function LeagueLogo({ id, name, size = 18 }: { id: string | null; name: s
       width={size}
       height={size}
       loading="lazy"
-      onError={() => setFailed(true)}
+      onError={() => setFailedId(id)}
       className="shrink-0 object-contain"
       style={{ width: size, height: size }}
     />
@@ -68,8 +68,8 @@ export function LeagueLogo({ id, name, size = 18 }: { id: string | null; name: s
 }
 
 export function Crest({ id, name, size = 22 }: { id: number | null; name: string; size?: number }) {
-  const [failed, setFailed] = useState(false);
-  if (!id || failed) {
+  const [failedId, setFailedId] = useState<number | null>(null);
+  if (!id || failedId === id) {
     return (
       <span
         style={{ width: size, height: size }}
@@ -86,7 +86,7 @@ export function Crest({ id, name, size = 22 }: { id: number | null; name: string
       width={size}
       height={size}
       loading="lazy"
-      onError={() => setFailed(true)}
+      onError={() => setFailedId(id)}
       className="shrink-0 object-contain"
       style={{ width: size, height: size }}
     />
@@ -141,7 +141,7 @@ export function EmptyState() {
 }
 
 export const formatTime = (iso: string) =>
-  new Intl.DateTimeFormat("zh-HK", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(iso));
+  new Intl.DateTimeFormat("zh-HK", { timeZone: "Asia/Hong_Kong", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(iso));
 
 export const heatBg = (p: number) =>
   p >= 0.75 ? "bg-emerald-500/35 font-semibold text-emerald-900 dark:text-emerald-200"

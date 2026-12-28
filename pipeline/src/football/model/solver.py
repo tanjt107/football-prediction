@@ -123,16 +123,29 @@ def estimate_rho(
     m00, m01 = (hg == 0) & (ag == 0), (hg == 0) & (ag == 1)
     m10, m11 = (hg == 1) & (ag == 0), (hg == 1) & (ag == 1)
 
+    # Clamp search interval to the exact feasible domain where all tau > 0
+    lo, hi = bounds
+    if np.any(m00):
+        hi = min(hi, float(np.min(1.0 / (hr[m00] * ar[m00]))) - 1e-5)
+    if np.any(m01):
+        lo = max(lo, float(np.max(-1.0 / hr[m01])) + 1e-5)
+    if np.any(m10):
+        lo = max(lo, float(np.max(-1.0 / ar[m10])) + 1e-5)
+    if np.any(m11):
+        hi = min(hi, 1.0 - 1e-5)
+    if lo >= hi:
+        return DEFAULT_RHO
+
     def nll(rho: float) -> float:
         tau = np.ones_like(hr)
         tau[m00] = 1.0 - hr[m00] * ar[m00] * rho
         tau[m01] = 1.0 + hr[m01] * rho
         tau[m10] = 1.0 + ar[m10] * rho
         tau[m11] = 1.0 - rho
-        return 1e12 if np.any(tau <= 1e-6) else float(-np.sum(w * np.log(tau)) + 5.0 * rho * rho)
+        return float(-np.sum(w * np.log(np.maximum(tau, 1e-9))) + 5.0 * rho * rho)
 
-    opt = minimize_scalar(nll, bounds=bounds, method="bounded")
-    return float(np.clip(opt.x, bounds[0], bounds[1])) if opt.success else DEFAULT_RHO
+    opt = minimize_scalar(nll, bounds=(lo, hi), method="bounded")
+    return float(np.clip(opt.x, lo, hi)) if opt.success else DEFAULT_RHO
 
 
 def _hierarchical_reg(

@@ -63,13 +63,17 @@ def score_cdf(
     return cdf
 
 
+def match_outcome(home_goals: int, away_goals: int) -> int:
+    return 0 if home_goals > away_goals else (2 if home_goals < away_goals else 1)
+
+
 def match_probs(
     home_exp: float, away_exp: float, handicap: str = "0", rho: float = DEFAULT_RHO
 ) -> tuple[float, float, float]:
     mat = score_matrix(home_exp, away_exp, rho)
     idx = np.arange(mat.shape[0])
     diff = idx[:, None] - idx[None, :]
-    lines = [float(x) for x in str(handicap).split("/") if x.strip()] or [0.0]
+    lines = [float(x) for x in str(handicap).strip("[] ").split("/") if x.strip()] or [0.0]
 
     p_home = p_draw = p_away = 0.0
     for line in lines:

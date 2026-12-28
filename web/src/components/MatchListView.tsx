@@ -6,6 +6,9 @@ import { EmptyState, LeagueLogo, ProbBar, Tabs, TeamLink, formatTime, matchOutco
 import { useApp } from "@/lib/i18n";
 import type { MatchItem } from "@/lib/supabase";
 
+const isCoreLeague = (l: MatchItem["league"]) =>
+  l.type === "International" || l.hkjc_id !== null || l.country === "Hong Kong" || l.country === "China" || l.display_order < 50;
+
 export function MatchListView({
   mode, matches, startDate, endDate,
 }: {
@@ -19,9 +22,6 @@ export function MatchListView({
   const [start, setStart] = useState(startDate ?? "");
   const [end, setEnd] = useState(endDate ?? "");
 
-  const isCore = (l: MatchItem["league"]) =>
-    l.type === "International" || l.hkjc_id !== null || l.country === "Hong Kong" || l.country === "China" || l.display_order < 50;
-
   const { grouped, hiddenCount } = useMemo(() => {
     const q = query.trim().toLowerCase();
     const map = new Map<number, { league: MatchItem["league"]; items: MatchItem[] }>();
@@ -29,7 +29,7 @@ export function MatchListView({
     for (const m of matches) {
       if (typeFilter !== "all" && m.league.type !== typeFilter) continue;
       if (q && !`${m.home.name_en} ${m.home.name_zh ?? ""} ${m.away.name_en} ${m.away.name_zh ?? ""} ${m.league.name_en} ${m.league.name_zh ?? ""}`.toLowerCase().includes(q)) continue;
-      if (!showOther && !q && !isCore(m.league)) {
+      if (!showOther && !q && !isCoreLeague(m.league)) {
         hidden++;
         continue;
       }
@@ -38,7 +38,7 @@ export function MatchListView({
       map.set(m.league.id, g);
     }
     const list = [...map.values()].sort(
-      (a, b) => Number(isCore(b.league)) - Number(isCore(a.league)) || a.league.display_order - b.league.display_order || a.league.name_en.localeCompare(b.league.name_en)
+      (a, b) => Number(isCoreLeague(b.league)) - Number(isCoreLeague(a.league)) || a.league.display_order - b.league.display_order || a.league.name_en.localeCompare(b.league.name_en)
     );
     return { grouped: list, hiddenCount: hidden };
   }, [matches, typeFilter, query, showOther]);

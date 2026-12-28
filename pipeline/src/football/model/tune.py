@@ -1,15 +1,15 @@
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+import logging
 from typing import Sequence
 
 import numpy as np
 
 from football.config import ModelParams
 from football.model.calibration import CalibrationSummary, evaluate_predictions
-from football.model.probs import expected_goals, match_probs
+from football.model.probs import expected_goals, match_outcome, match_probs
 from football.model.solver import MatchInput, TeamInput, fit_dixon_coles
 
 
@@ -27,6 +27,8 @@ def walk_forward_evaluate(
     eval_dates: Sequence[datetime],
     params: ModelParams,
     step_days: int = 30,
+    min_team_matches: int = 1,
+    min_league_bridges: int = 1,
 ) -> CalibrationSummary:
     ordered = sorted(matches, key=lambda m: m.kickoff_at)
     probs_list: list[tuple[float, float, float]] = []
@@ -39,20 +41,16 @@ def walk_forward_evaluate(
         if len(train) < 20 or not test:
             continue
 
-        fitted = fit_dixon_coles(train, teams, as_of=cutoff, params=params)
+        fitted = fit_dixon_coles(train, teams, as_of=cutoff, params=params, min_team_matches=min_team_matches, min_league_bridges=min_league_bridges)
         lg_map = {lg.division: lg for lg in fitted.leagues}
         tm_map = {t.id: t for t in fitted.teams}
 
         for m in test:
-            lg = lg_map.get(m.division)
-            ht, at = tm_map.get(m.home_id), tm_map.get(m.away_id)
-            if not lg or not ht or not at:
+            if not ((lg := lg_map.get(m.division)) and (ht := tm_map.get(m.home_id)) and (at := tm_map.get(m.away_id))):
                 continue
-            he, ae = expected_goals(
-                lg.avg_goal, lg.home_adv, ht.offence, ht.defence, at.offence, at.defence, m.is_neutral
-            )
+            he, ae = expected_goals(lg.avg_goal, lg.home_adv, ht.offence, ht.defence, at.offence, at.defence, m.is_neutral)
             probs_list.append(match_probs(he, ae, "0", fitted.rho))
-            outcomes.append(0 if m.home_goals > m.away_goals else 2 if m.home_goals < m.away_goals else 1)
+            outcomes.append(match_outcome(m.home_goals, m.away_goals))
 
     if not outcomes:
         return CalibrationSummary(0, 999.0, 999.0, 999.0, 0.0, [])
@@ -79,27 +77,25 @@ def tune_hyperparameters(
     step_days: int = 30,
     min_improvement: float = 0.0005,
     search_grid: dict[str, tuple[float, ...]] | None = None,
+    min_team_matches: int = 1,
+    min_league_bridges: int = 1,
 ) -> TuneOutcome:
     grid = search_grid or DEFAULT_SEARCH_GRID
-    baseline = walk_forward_evaluate(matches, teams, eval_dates, current_params, step_days)
+    eval_kw = dict(step_days=step_days, min_team_matches=min_team_matches, min_league_bridges=min_league_bridges)
+    baseline = walk_forward_evaluate(matches, teams, eval_dates, current_params, **eval_kw)
     logging.info("  baseline -> log_loss=%.5f rps=%.5f (n=%d)", baseline.log_loss, baseline.rps, baseline.matches_count)
-    best_params = current_params
-    best_metrics = baseline
+    best_params, best_metrics = current_params, baseline
 
     for field, candidates in grid.items():
         cur_val = getattr(best_params, field)
         for val in candidates:
             if val == cur_val:
                 continue
-            trial_params = best_params.model_copy(update={field: val})
-            metrics = walk_forward_evaluate(matches, teams, eval_dates, trial_params, step_days)
+            trial = best_params.model_copy(update={field: val})
+            metrics = walk_forward_evaluate(matches, teams, eval_dates, trial, **eval_kw)
             logging.info("  trial %s=%s -> log_loss=%.5f rps=%.5f (n=%d)", field, val, metrics.log_loss, metrics.rps, metrics.matches_count)
             if metrics.matches_count > 0 and metrics.log_loss < best_metrics.log_loss:
-                best_params = trial_params
-                best_metrics = metrics
+                best_params, best_metrics = trial, metrics
 
-    should_promote = (
-        best_metrics.matches_count > 0
-        and (baseline.log_loss - best_metrics.log_loss) > min_improvement
-    )
+    should_promote = best_metrics.matches_count > 0 and (baseline.log_loss - best_metrics.log_loss) > min_improvement
     return TuneOutcome(best_params, best_metrics, baseline, should_promote)

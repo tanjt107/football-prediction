@@ -18,6 +18,7 @@ export type ChampionTournament = { hkjc_tournament_id: string; hkjc_pool_id: str
 
 const one = <T,>(v: T | T[] | null | undefined): T | null => (Array.isArray(v) ? (v[0] ?? null) : (v ?? null));
 const EMPTY_GROUP = (avg_goal: number): RankingsGroup => ({ updated_at: null, compare_days: null, avg_goal, home_adv: 0.14, rho: -0.05, rows: [] });
+const PERIOD_ORDER = ["90d", "365d", "all"];
 
 export function getSupabase(): SupabaseClient | null {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -79,8 +80,7 @@ async function fetchRankingsByType(sb: SupabaseClient, type: "Club" | "Internati
   const { data: run } = await sb.from("solver_runs").select("id, as_of, rho").eq("team_type", type).order("as_of", { ascending: false }).limit(1).maybeSingle();
   if (!run) return fallback;
 
-  const lookbackDays = type === "Club" ? 7 : 30;
-  const targetIso = new Date(new Date(run.as_of as string).getTime() - lookbackDays * 86400_000).toISOString();
+  const targetIso = new Date(new Date(run.as_of as string).getTime() - (type === "Club" ? 7 : 30) * 86400_000).toISOString();
   const [ratings, teams, { data: lgs }, { data: prevRun }] = await Promise.all([
     fetchAll((a, b) => sb.from("team_ratings").select("solver_id, offence, defence, rating_linear, rank").eq("run_id", run.id).eq("team_type", type).not("rank", "is", null).order("rank").range(a, b)),
     fetchAll((a, b) => sb.from("teams").select("id, solver_id, name_en, name_zh, country, transfermarkt_id, league:leagues(name_en, name_zh, display_order)").eq("type", type).eq("in_team_rating", true).order("id").range(a, b)),
@@ -91,21 +91,16 @@ async function fetchRankingsByType(sb: SupabaseClient, type: "Club" | "Internati
   const prevRatings = prevRun
     ? await fetchAll((a, b) => sb.from("team_ratings").select("solver_id, rating_linear, rank").eq("run_id", prevRun.id).eq("team_type", type).order("solver_id").range(a, b))
     : [];
-  const prevBySolver = new Map<string, { rating_linear: number; rank: number | null }>();
-  for (const pr of prevRatings) {
-    prevBySolver.set(String(pr.solver_id), { rating_linear: Number(pr.rating_linear), rank: pr.rank != null ? Number(pr.rank) : null });
-  }
+  const prevBySolver = new Map(prevRatings.map((pr) => [String(pr.solver_id), { rating_linear: Number(pr.rating_linear), rank: pr.rank != null ? Number(pr.rank) : null }]));
   const compareDays = prevRun ? Math.max(1, Math.round((new Date(run.as_of as string).getTime() - new Date(prevRun.as_of as string).getTime()) / 86400_000)) : null;
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const bySolver = new Map<string, any>();
   for (const t of teams) {
     const prev = bySolver.get(t.solver_id);
-    const better =
-      !prev ||
-      (type === "International"
-        ? (t.name_en.toLowerCase() === t.country.toLowerCase() && prev.name_en.toLowerCase() !== prev.country.toLowerCase()) || (!!t.name_zh && !prev.name_zh)
-        : !!t.league && !prev.league);
+    const better = !prev || (type === "International"
+      ? (t.name_en.toLowerCase() === t.country.toLowerCase() && prev.name_en.toLowerCase() !== prev.country.toLowerCase()) || (!!t.name_zh && !prev.name_zh)
+      : !!t.league && !prev.league);
     if (better) bySolver.set(t.solver_id, t);
   }
 
@@ -117,8 +112,8 @@ async function fetchRankingsByType(sb: SupabaseClient, type: "Club" | "Internati
     return [{
       team_id: t.id, solver_id: r.solver_id, rank: r.rank, prev_rank: prev?.rank ?? null, name_en: t.name_en, name_zh: t.name_zh,
       transfermarkt_id: t.transfermarkt_id, league_en: lg?.name_en ?? null, league_zh: lg?.name_zh ?? null,
-      league_order: lg?.display_order ?? 99, country: t.country, offence: r.offence, defence: r.defence, rating_linear: r.rating_linear,
-      prev_rating_linear: prev?.rating_linear ?? null,
+      league_order: lg?.display_order ?? 99, country: t.country, offence: r.offence, defence: r.defence,
+      rating_linear: r.rating_linear, prev_rating_linear: prev?.rating_linear ?? null,
     }];
   });
   const mean = (k: "avg_goal" | "home_adv", d: number) => (lgs?.length ? lgs.reduce((s, x) => s + Number(x[k]), 0) / lgs.length : d);
@@ -156,9 +151,7 @@ export async function getSimulations(): Promise<SimulationLeague[]> {
     for (const st of lg.stage_tables ?? []) {
       const gs = (st.groups ?? []).filter((g) => g.name && (g.teams?.length ?? 0) > 0);
       if (gs.length > 1) {
-        for (const g of gs) {
-          for (const tid of g.teams ?? []) stageGroupByTid.set(Number(tid), String(g.name));
-        }
+        for (const g of gs) for (const tid of g.teams ?? []) stageGroupByTid.set(Number(tid), String(g.name));
         break;
       }
     }
@@ -182,6 +175,85 @@ export async function getSimulations(): Promise<SimulationLeague[]> {
   }).sort((a, b) => a.display_order - b.display_order || a.name_en.localeCompare(b.name_en));
 }
 
+export async function getSimulationsPageData(): Promise<{ leagues: SimulationLeague[]; championOdds: ChampionTournament[] }> {
+  const sb = getSupabase();
+  if (!sb) return { leagues: [], championOdds: [] };
+  const [leagues, rawChp] = await Promise.all([
+    getSimulations(),
+    fetchAll((a, b) =>
+      sb.from("hkjc_champion_odds")
+        .select("snapshot_date, hkjc_pool_id, hkjc_selection_id, hkjc_tournament_id, hkjc_tournament_code, tournament_name_en, tournament_name_zh, league_id, selection_name_en, selection_name_zh, team_id, selection_status, odds, team:teams(transfermarkt_id), league:leagues(transfermarkt_id)")
+        .order("snapshot_date", { ascending: false })
+        .order("odds", { ascending: true, nullsFirst: false })
+        .range(a, b)
+    ),
+  ]);
+  return { leagues, championOdds: buildChampionTournaments(rawChp, leagues) };
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function buildChampionTournaments(raw: any[], sims: SimulationLeague[]): ChampionTournament[] {
+  if (!raw.length) return [];
+  const simIds = new Set(sims.map((s) => s.league_id));
+  const probByLeagueTeam = new Map<string, number>();
+  for (const s of sims) {
+    for (const r of s.rows) probByLeagueTeam.set(`${s.league_id}:${r.team_id}`, r.rounds.winner ?? r.positions._1 ?? 0);
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const byPool = new Map<string, Map<string, any[]>>();
+  for (const r of raw) {
+    const pid = String(r.hkjc_pool_id), d = String(r.snapshot_date);
+    let datesMap = byPool.get(pid);
+    if (!datesMap) byPool.set(pid, (datesMap = new Map()));
+    const list = datesMap.get(d);
+    if (list) list.push(r);
+    else datesMap.set(d, [r]);
+  }
+
+  const out: ChampionTournament[] = [];
+  for (const [poolId, datesMap] of byPool.entries()) {
+    const dates = [...datesMap.keys()].sort((a, b) => b.localeCompare(a));
+    const head = datesMap.get(dates[0])![0];
+    const lid = head.league_id != null ? Number(head.league_id) : null;
+    const snapshots: Record<string, ChampionSelection[]> = {};
+
+    for (let di = 0; di < dates.length; di++) {
+      const d = dates[di];
+      const prevOdds = new Map<string, number | null>(
+        (datesMap.get(dates[di + 1]) ?? []).map((r) => [String(r.hkjc_selection_id), r.odds != null ? Number(r.odds) : null])
+      );
+      snapshots[d] = (datesMap.get(d) ?? [])
+        .map((r) => {
+          const tid = r.team_id != null ? Number(r.team_id) : null;
+          const sid = String(r.hkjc_selection_id);
+          return {
+            hkjc_selection_id: sid, team_id: tid,
+            name_en: String(r.selection_name_en ?? sid), name_zh: (r.selection_name_zh as string | null) ?? null,
+            transfermarkt_id: one<{ transfermarkt_id: number | null }>(r.team)?.transfermarkt_id ?? null,
+            status: (r.selection_status as string | null) ?? null,
+            odds: r.odds != null ? Number(r.odds) : null,
+            prev_odds: prevOdds.get(sid) ?? null,
+            model_prob: lid != null && tid != null ? (probByLeagueTeam.get(`${lid}:${tid}`) ?? null) : null,
+          };
+        })
+        .sort((a, b) => Number(a.status === "ELIMINATED") - Number(b.status === "ELIMINATED") || (a.odds ?? 99999) - (b.odds ?? 99999));
+    }
+
+    out.push({
+      hkjc_tournament_id: String(head.hkjc_tournament_id), hkjc_pool_id: poolId,
+      code: (head.hkjc_tournament_code as string | null) ?? null,
+      name_en: String(head.tournament_name_en ?? head.hkjc_tournament_code ?? poolId),
+      name_zh: (head.tournament_name_zh as string | null) ?? null,
+      league_id: lid,
+      transfermarkt_id: one<{ transfermarkt_id: string | null }>(head.league)?.transfermarkt_id ?? null,
+      is_simulated: lid != null && simIds.has(lid),
+      first_date: dates[dates.length - 1], latest_date: dates[0], dates, snapshots,
+    });
+  }
+  return out.sort((a, b) => b.latest_date.localeCompare(a.latest_date) || Number(a.is_simulated) - Number(b.is_simulated) || a.name_en.localeCompare(b.name_en));
+}
+
 export async function getTeamDetail(teamId: number): Promise<TeamDetailData | null> {
   const sb = getSupabase();
   if (!sb || !Number.isFinite(teamId)) return null;
@@ -190,7 +262,7 @@ export async function getTeamDetail(teamId: number): Promise<TeamDetailData | nu
 
   const [hist, { data: recent }, { data: upcoming }] = await Promise.all([
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    fetchAll<any>((a, b) => sb.from("team_ratings").select("offence, defence, rating_linear, rank, run:solver_runs!inner(as_of)").eq("solver_id", t.solver_id).eq("team_type", t.type).range(a, b)),
+    fetchAll<any>((a, b) => sb.from("team_ratings").select("offence, defence, rating_linear, rank, run:solver_runs!inner(as_of)").eq("solver_id", t.solver_id).eq("team_type", t.type).order("run_id", { ascending: true }).range(a, b)),
     sb.from("matches").select(MATCH_SELECT).eq("status", "complete").or(`home_team_id.eq.${teamId},away_team_id.eq.${teamId}`).order("kickoff_at", { ascending: false }).limit(10),
     sb.from("matches").select(MATCH_SELECT).eq("status", "incomplete").or(`home_team_id.eq.${teamId},away_team_id.eq.${teamId}`).gte("kickoff_at", new Date().toISOString()).order("kickoff_at").limit(5),
   ]);
@@ -211,7 +283,8 @@ export async function getTeamDetail(teamId: number): Promise<TeamDetailData | nu
 export async function getCalibration(): Promise<CalibrationRow[]> {
   const sb = getSupabase();
   if (!sb) return [];
-  return ((await sb.from("calibration_metrics").select("*").eq("scope", "all")).data ?? []) as CalibrationRow[];
+  const rows = ((await sb.from("calibration_metrics").select("*").eq("scope", "all")).data ?? []) as CalibrationRow[];
+  return rows.sort((a, b) => (PERIOD_ORDER.indexOf(a.period) + 1 || 99) - (PERIOD_ORDER.indexOf(b.period) + 1 || 99));
 }
 
 export async function getValuePicks(): Promise<ValuePickItem[]> {
@@ -230,113 +303,10 @@ export async function getValuePicks(): Promise<ValuePickItem[]> {
     const m = one<any>(r.match), league = one<LeagueRef>(m?.league), home = one<TeamRef>(m?.home), away = one<TeamRef>(m?.away);
     if (!m || !league || !home || !away) return [];
     const preds = (m.match_predictions ?? []) as PredRef[];
-    const pred = preds.find((p) => !p.is_prematch) ?? preds[0] ?? null;
-    return [{ match_id: r.match_id, market: r.market, selection: r.selection, line: r.line, model_prob: r.model_prob, hkjc_odds: r.hkjc_odds, edge: r.edge, kelly_fraction: r.kelly_fraction, kickoff_at: m.kickoff_at, league, home, away, pred }];
+    return [{
+      match_id: r.match_id, market: r.market, selection: r.selection, line: r.line,
+      model_prob: r.model_prob, hkjc_odds: r.hkjc_odds, edge: r.edge, kelly_fraction: r.kelly_fraction,
+      kickoff_at: m.kickoff_at, league, home, away, pred: preds.find((p) => !p.is_prematch) ?? preds[0] ?? null,
+    }];
   });
-}
-
-export async function getChampionOdds(sims: SimulationLeague[] = []): Promise<ChampionTournament[]> {
-  const sb = getSupabase();
-  if (!sb) return [];
-  const raw = await fetchAll((a, b) =>
-    sb
-      .from("hkjc_champion_odds")
-      .select("snapshot_date, hkjc_pool_id, hkjc_selection_id, hkjc_tournament_id, hkjc_tournament_code, tournament_name_en, tournament_name_zh, league_id, selection_name_en, selection_name_zh, team_id, selection_status, odds")
-      .order("snapshot_date", { ascending: false })
-      .order("odds", { ascending: true, nullsFirst: false })
-      .range(a, b)
-  );
-  if (!raw.length) return [];
-
-  const teamIds = [...new Set(raw.map((r) => r.team_id).filter((x): x is number => x != null))];
-  const leagueIds = [...new Set(raw.map((r) => r.league_id).filter((x): x is number => x != null))];
-  const [{ data: teams }, { data: leagues }] = await Promise.all([
-    teamIds.length ? sb.from("teams").select("id, transfermarkt_id").in("id", teamIds) : Promise.resolve({ data: [] }),
-    leagueIds.length ? sb.from("leagues").select("id, transfermarkt_id").in("id", leagueIds) : Promise.resolve({ data: [] }),
-  ]);
-  const tmByTeam = new Map((teams ?? []).map((t) => [Number(t.id), (t.transfermarkt_id as number | null) ?? null]));
-  const tmByLeague = new Map((leagues ?? []).map((l) => [Number(l.id), (l.transfermarkt_id as string | null) ?? null]));
-
-  const simByLeague = new Map(sims.map((s) => [s.league_id, s]));
-  const probByLeagueTeam = new Map<string, number>();
-  for (const s of sims) {
-    for (const r of s.rows) {
-      const p = r.rounds.winner ?? r.positions._1 ?? 0;
-      probByLeagueTeam.set(`${s.league_id}:${r.team_id}`, p);
-    }
-  }
-
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const byPool = new Map<string, any[]>();
-  for (const r of raw) {
-    const key = String(r.hkjc_pool_id);
-    const list = byPool.get(key) ?? [];
-    list.push(r);
-    byPool.set(key, list);
-  }
-
-  const out: ChampionTournament[] = [];
-  for (const [poolId, rows] of byPool.entries()) {
-    const dates = [...new Set(rows.map((r) => String(r.snapshot_date)))].sort((a, b) => b.localeCompare(a));
-    const head = rows[0];
-    const lid = head.league_id != null ? Number(head.league_id) : null;
-    const snapshots: Record<string, ChampionSelection[]> = {};
-
-    for (let di = 0; di < dates.length; di++) {
-      const d = dates[di];
-      const prevDate = dates[di + 1];
-      const prevOddsMap = new Map<string, number | null>();
-      if (prevDate) {
-        for (const r of rows) {
-          if (String(r.snapshot_date) === prevDate) {
-            prevOddsMap.set(String(r.hkjc_selection_id), r.odds != null ? Number(r.odds) : null);
-          }
-        }
-      }
-      snapshots[d] = rows
-        .filter((r) => String(r.snapshot_date) === d)
-        .map((r) => {
-          const tid = r.team_id != null ? Number(r.team_id) : null;
-          return {
-            hkjc_selection_id: String(r.hkjc_selection_id),
-            team_id: tid,
-            name_en: String(r.selection_name_en ?? r.hkjc_selection_id),
-            name_zh: (r.selection_name_zh as string | null) ?? null,
-            transfermarkt_id: tid != null ? (tmByTeam.get(tid) ?? null) : null,
-            status: (r.selection_status as string | null) ?? null,
-            odds: r.odds != null ? Number(r.odds) : null,
-            prev_odds: prevOddsMap.get(String(r.hkjc_selection_id)) ?? null,
-            model_prob: lid != null && tid != null ? (probByLeagueTeam.get(`${lid}:${tid}`) ?? null) : null,
-          };
-        })
-        .sort((a, b) => {
-          const aOut = a.status === "ELIMINATED" ? 1 : 0;
-          const bOut = b.status === "ELIMINATED" ? 1 : 0;
-          if (aOut !== bOut) return aOut - bOut;
-          return (a.odds ?? 99999) - (b.odds ?? 99999);
-        });
-    }
-
-    out.push({
-      hkjc_tournament_id: String(head.hkjc_tournament_id),
-      hkjc_pool_id: poolId,
-      code: (head.hkjc_tournament_code as string | null) ?? null,
-      name_en: String(head.tournament_name_en ?? head.hkjc_tournament_code ?? poolId),
-      name_zh: (head.tournament_name_zh as string | null) ?? null,
-      league_id: lid,
-      transfermarkt_id: lid != null ? (tmByLeague.get(lid) ?? null) : null,
-      is_simulated: lid != null && simByLeague.has(lid),
-      first_date: dates[dates.length - 1],
-      latest_date: dates[0],
-      dates,
-      snapshots,
-    });
-  }
-
-  return out.sort(
-    (a, b) =>
-      b.latest_date.localeCompare(a.latest_date) ||
-      Number(a.is_simulated) - Number(b.is_simulated) ||
-      a.name_en.localeCompare(b.name_en)
-  );
 }
