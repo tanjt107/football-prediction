@@ -2,8 +2,8 @@ name: Football Pipeline
 
 on:
   schedule:
-    - cron: "0 */2 * * *"
-    - cron: "0 3 * * 1"
+    - cron: "17 * * * *"
+    - cron: "37 3 * * 1"
   workflow_dispatch:
     inputs:
       command:
@@ -44,4 +44,4 @@ jobs:
           cache: pip
           cache-dependency-path: pipeline/pyproject.toml
       - run: pip install ./pipeline
-      - run: football "${{ inputs.command || 'run-all' }}" --type "${{ inputs.team_type || 'all' }}" ${{ (inputs.full || github.event.schedule == '0 3 * * 1') && '--full' || '' }}
+      - run: football "${{ inputs.command || 'run-all' }}" --type "${{ inputs.team_type || 'all' }}" ${{ (inputs.full || github.event.schedule == '37 3 * * 1') && '--full' || '' }}
