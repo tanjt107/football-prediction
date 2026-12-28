@@ -7,24 +7,13 @@ import pytest
 
 from football.config import ModelParams
 from football.model.calibration import evaluate_predictions
-from football.model.probs import (
-    devig_probs,
-    expected_goals,
-    kelly_fraction,
-    match_probs,
-    score_matrix,
-    settle_had,
-    settle_hdc,
-    shrink_divergence,
-    team_rating,
-)
+from football.model.probs import expected_goals, match_probs, score_matrix, team_rating
 from football.model.solver import MatchInput, TeamInput, _hierarchical_reg, compute_match_weights, fit_dixon_coles
 from football.model.target import calibrate_targets
 from football.model.tune import DEFAULT_SEARCH_GRID, tune_hyperparameters
-from football.runner import _collect_picks
 
 
-def test_score_matrix_handicap_and_kelly():
+def test_score_matrix_and_match_probs():
     mat = score_matrix(1.6, 1.1, rho=-0.06)
     assert mat.shape == (13, 13)
     assert np.isclose(mat.sum(), 1.0, atol=1e-9)
@@ -40,39 +29,9 @@ def test_score_matrix_handicap_and_kelly():
     assert np.isclose(ah_d, 0.0, atol=1e-9)
     assert np.isclose(ah_a, pa, atol=1e-9)
 
-    # Integer Asian handicap (0.0 DNB): conditional no-push win prob sums to 1 across H/A
+    # Integer handicap (0.0): non-draw probs sum to 1 - draw
     dnb_h, dnb_p, dnb_a = match_probs(1.6, 1.1, "0.0", -0.06)
     assert dnb_p > 0.15 and np.isclose(dnb_h / (dnb_h + dnb_a) + dnb_a / (dnb_h + dnb_a), 1.0, atol=1e-9)
-
-    edge, stake = kelly_fraction(0.55, 2.1, fraction=0.25, max_stake=0.05)
-    assert edge > 0 and 0 < stake <= 0.05
-    assert kelly_fraction(0.40, 2.0)[1] == 0.0
-
-    # Value picks filter out extreme longshots below 25% model probability
-    picks = _collect_picks(1, "HAD", None, [("A", 0.20, 7.0), ("H", 0.30, 4.0)])
-    assert len(picks) == 1 and picks[0][2] == "H"
-
-    # Full-market de-vigging, divergence shrinkage, and alert flag
-    mkt_p, ov = devig_probs([2.0, 3.4, 3.6])
-    assert ov is not None and ov > 0.05 and np.isclose(sum(mkt_p), 1.0, atol=1e-9)
-    assert devig_probs([2.0, None, 3.6]) == ([None, None, None], None)
-
-    # Extreme positive divergence (>10%) shrinks Kelly sizing and flags alert (>12%)
-    assert shrink_divergence(0.38, 0.30) == pytest.approx(0.38)
-    assert shrink_divergence(0.50, 0.25) == pytest.approx(0.25 + 0.10 + 0.20 * 0.15)
-    full_picks = _collect_picks(2, "HAD", None, [("H", 0.48, 3.5), ("D", 0.26, 3.4), ("A", 0.26, 2.0)])
-    h_pick = next(p for p in full_picks if p[2] == "H")
-    assert h_pick[8] is not None and h_pick[9] is not None and h_pick[10] > 0.12 and h_pick[11] is True
-    # Shrunk Kelly should be strictly lower than unshrunk Kelly on extreme divergence
-    _, raw_k = kelly_fraction(0.48, 3.5)
-    assert h_pick[7] < raw_k
-
-    # Settlement helpers (HAD & split-line HDC)
-    assert settle_had(2, 1, "H", 2.1) == pytest.approx(1.1)
-    assert settle_had(1, 1, "H", 2.1) == pytest.approx(-1.0)
-    assert settle_hdc(2, 1, "-0.5/-1.0", "H", 2.0) == pytest.approx(0.5)  # half-win
-    assert settle_hdc(2, 1, "-0.5/-1.0", "A", 1.9) == pytest.approx(-0.5)  # half-loss
-    assert settle_hdc(1, 1, "0.0", "H", 1.9) == pytest.approx(0.0)  # push
 
 
 def test_target_auto_calibration_and_legacy_params():

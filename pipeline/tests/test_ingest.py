@@ -3,45 +3,23 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from football.ingest.footystats import is_neutral_competition, normalize_match, select_seasons_to_sync
-from football.ingest.hkjc import is_women_match, match_hkjc_by_schedule, parse_hkjc_champion_odds, parse_hkjc_match
+from football.ingest.hkjc import is_women_match, match_hkjc_by_schedule, parse_hkjc_match
 from football.ingest.wikidata import _clean_zh
 
 
-def test_parse_hkjc_match_had_hdc_and_neutral():
+def test_parse_hkjc_match_for_mapping():
     raw = {
         "id": "5001",
         "kickOffTime": "2026-12-27T20:00:00+08:00",
         "homeTeam": {"id": "H1", "name_en": "Arsenal", "name_ch": "阿仙奴"},
         "awayTeam": {"id": "A1", "name_en": "Liverpool", "name_ch": "利物浦"},
-        "tournament": {"id": "T1", "name_en": "Premier League", "name_ch": "英超"},
-        "venue": {"code": "N"},
-        "foPools": [
-            {
-                "oddsType": "HAD",
-                "lines": [
-                    {"combinations": [{"str": "H", "currentOdds": "2.10"}, {"str": "D", "currentOdds": "3.40"}, {"str": "A", "currentOdds": "3.10"}]}
-                ],
-            },
-            {
-                "oddsType": "HDC",
-                "lines": [
-                    {"main": True, "condition": "-0.5/-1.0", "combinations": [{"str": "H", "currentOdds": "1.95"}, {"str": "A", "currentOdds": "1.88"}]}
-                ],
-            },
-        ],
+        "tournament": {"id": "T1", "code": "EPL", "name_en": "Premier League", "name_ch": "英超"},
     }
     parsed = parse_hkjc_match(raw)
     assert parsed["hkjc_match_id"] == "5001"
-    assert parsed["is_prematch"] is True
-    assert parsed["is_neutral"] is True
-    assert parse_hkjc_match({**raw, "status": "FIRSTHALF"})["is_prematch"] is False
-    assert parsed["had_h"] == 2.10 and parsed["had_d"] == 3.40 and parsed["had_a"] == 3.10
-    assert parsed["hdc_line"] == "-0.5/-1.0" and parsed["hdc_h"] == 1.95
-
-    # Refunded / scratched odds should be parsed as None rather than raising ValueError
-    raw_rfd = {**raw, "foPools": [{"oddsType": "HAD", "lines": [{"combinations": [{"str": "H", "currentOdds": "RFD"}, {"str": "D", "currentOdds": "SCR"}, {"str": "A", "currentOdds": "2.50"}]}]}]}
-    parsed_rfd = parse_hkjc_match(raw_rfd)
-    assert parsed_rfd["had_h"] is None and parsed_rfd["had_d"] is None and parsed_rfd["had_a"] == 2.50
+    assert parsed["hkjc_tournament_id"] == "EPL"
+    assert parsed["hkjc_home_id"] == "H1" and parsed["home_name_zh"] == "阿仙奴"
+    assert parsed["hkjc_away_id"] == "A1" and parsed["away_name_zh"] == "利物浦"
 
 
 def test_normalize_footystats_match():
@@ -148,59 +126,3 @@ def test_clean_zh_strips_suffix():
     assert _clean_zh("理文足球會") == "理文"
     assert _clean_zh("香港足球代表隊") == "香港"
     assert _clean_zh("南通支云足球俱乐部") in ("南通支雲", "南通支云")
-
-
-def test_parse_hkjc_champion_odds():
-    raw = [
-        {
-            "id": "50071337",
-            "code": "EPL",
-            "name_en": "English Premier League",
-            "name_ch": "英格蘭超級聯賽",
-            "foPools": [
-                {
-                    "id": "2193205018",
-                    "oddsType": "CHP",
-                    "status": "SELLINGSTARTED",
-                    "name_en": "Winner",
-                    "name_ch": "冠軍",
-                    "lines": [
-                        {
-                            "combinations": [
-                                {
-                                    "combId": "1",
-                                    "status": "AVAILABLE",
-                                    "currentOdds": "1.90",
-                                    "selections": [{"selId": "50002023", "name_en": "Manchester City", "name_ch": "曼城"}],
-                                },
-                                {
-                                    "combId": "2",
-                                    "status": "ELIMINATED",
-                                    "currentOdds": "RFD",
-                                    "selections": [{"selId": "50000513", "name_en": "Bradford", "name_ch": "巴拉福特"}],
-                                },
-                            ]
-                        }
-                    ],
-                }
-            ],
-        }
-    ]
-    rows = parse_hkjc_champion_odds(raw)
-    assert len(rows) == 2
-    assert rows[0]["hkjc_tournament_code"] == "EPL"
-    assert rows[0]["hkjc_selection_id"] == "50002023"
-    assert rows[0]["odds"] == 1.90
-    assert rows[1]["odds"] is None and rows[1]["selection_status"] == "ELIMINATED"
-
-    # Women's champion tournaments are filtered out
-    raw_women = [
-        {
-            "id": "50099999",
-            "code": "AD1W",
-            "name_en": "A-League Women",
-            "name_ch": "女子澳洲職業聯賽",
-            "foPools": raw[0]["foPools"],
-        }
-    ]
-    assert parse_hkjc_champion_odds(raw_women) == []

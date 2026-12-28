@@ -12,7 +12,6 @@ const LINKS: Array<{ href: string; label: DictKey }> = [
   { href: "/simulations", label: "simulations" },
   { href: "/matchup", label: "matchup" },
   { href: "/calibration", label: "calibration" },
-  { href: "/value", label: "value" },
 ];
 
 export function Navbar() {

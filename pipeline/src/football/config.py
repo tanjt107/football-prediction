@@ -150,8 +150,6 @@ class Settings(BaseSettings):
     database_url: str = ""
     footystats_api_key: str = ""
     hkjc_proxy_url: str = ""
-    github_token: str = ""
-    github_repository: str = ""
     num_simulations: int = 10_000
 
 
