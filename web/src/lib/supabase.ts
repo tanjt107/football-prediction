@@ -23,9 +23,71 @@ export type RankingsData = Record<"Club" | "International", RankingsGroup>;
 export type SimulationRow = { team_id: number; group: string | null; name_en: string; name_zh: string | null; transfermarkt_id: number | null; rating_linear: number | null; expected_points: number; expected_gd: number; positions: Record<string, number>; rounds: Record<string, number> };
 export type SimulationLeague = { league_id: number; name_en: string; name_zh: string | null; transfermarkt_id: string | null; display_order: number; position_count: number; round_columns: string[]; top_spots: number; playoff_spots: number; relegation_spots: number; rel_playoff_spots: number; updated_at: string; rows: SimulationRow[] };
 export type TeamDetailData = { team: TeamRef & { type: "Club" | "International"; country: string; league_en: string | null; league_zh: string | null }; history: Array<{ date: string; rating_linear: number; offence: number; defence: number; rank: number | null }>; recent: MatchItem[]; upcoming: MatchItem[] };
-export type CalibrationRow = { period: string; matches_count: number; log_loss: number; rps: number; brier_score: number; accuracy: number; bins: Array<{ predicted_mean: number; observed_rate: number; count: number }>; updated_at: string };
-export type MatchValuePick = { kind: "match"; id: string; match_id: number; market: "HAD" | "HDC"; selection: string; line: string | null; model_prob: number; hkjc_odds: number; edge: number; kelly_fraction: number; kickoff_at: string; league: LeagueRef; home: TeamRef; away: TeamRef; pred: PredRef | null };
-export type ChampionValuePick = { kind: "champion"; id: string; market: "CHP"; snapshot_date: string; league_id: number; league_name_en: string; league_name_zh: string | null; league_transfermarkt_id: string | null; team: TeamRef; model_prob: number; hkjc_odds: number; edge: number; kelly_fraction: number };
+export type CalibrationBacktestBucket = { n: number; flat_roi: number | null; kelly_yield: number | null };
+export type CalibrationMeta = {
+  overround_had?: number | null;
+  overround_hdc?: number | null;
+  blend_weight?: number | null;
+  blend_log_loss?: number | null;
+  backtest?: {
+    had_all?: CalibrationBacktestBucket;
+    had_low_div?: CalibrationBacktestBucket;
+    hdc_all?: CalibrationBacktestBucket;
+    hdc_low_div?: CalibrationBacktestBucket;
+  };
+};
+export type CalibrationRow = {
+  period: string;
+  scope: string;
+  matches_count: number;
+  log_loss: number;
+  rps: number;
+  brier_score: number;
+  accuracy: number;
+  bins: Array<{ predicted_mean: number; observed_rate: number; count: number }>;
+  meta: CalibrationMeta | null;
+  updated_at: string;
+};
+export type MatchValuePick = {
+  kind: "match";
+  id: string;
+  match_id: number;
+  market: "HAD" | "HDC";
+  selection: string;
+  line: string | null;
+  model_prob: number;
+  market_prob: number | null;
+  overround: number | null;
+  divergence: number | null;
+  is_divergence_alert: boolean;
+  hkjc_odds: number;
+  edge: number;
+  kelly_fraction: number;
+  kickoff_at: string;
+  league: LeagueRef;
+  home: TeamRef;
+  away: TeamRef;
+  pred: PredRef | null;
+};
+export type ChampionValuePick = {
+  kind: "champion";
+  id: string;
+  market: "CHP";
+  snapshot_date: string;
+  league_id: number;
+  league_name_en: string;
+  league_name_zh: string | null;
+  league_transfermarkt_id: string | null;
+  team: TeamRef;
+  model_prob: number;
+  market_prob: number | null;
+  overround: number | null;
+  divergence: number | null;
+  is_divergence_alert: boolean;
+  hkjc_odds: number;
+  edge: number;
+  kelly_fraction: number;
+};
 export type ValuePickItem = MatchValuePick | ChampionValuePick;
 
 const one = <T,>(v: T | T[] | null | undefined): T | null => (Array.isArray(v) ? (v[0] ?? null) : (v ?? null));
@@ -67,12 +129,24 @@ const VALUE_MIN_EDGE = 0.03;
 const VALUE_MIN_KELLY = 0.005;
 const KELLY_SCALE = 0.25;
 const KELLY_MAX_STAKE = 0.05;
+const DIV_SHRINK_CAP = 0.10;
+const DIV_SHRINK_TAIL = 0.20;
+const DIV_ALERT_THRESHOLD = 0.12;
 
-function kellyValue(prob: number, odds: number): { edge: number; kelly: number } | null {
+function shrinkDivergence(modelProb: number, marketProb: number | null): number {
+  if (marketProb == null) return modelProb;
+  const div = modelProb - marketProb;
+  if (div <= DIV_SHRINK_CAP) return modelProb;
+  return Math.min(0.999, marketProb + DIV_SHRINK_CAP + DIV_SHRINK_TAIL * (div - DIV_SHRINK_CAP));
+}
+
+function kellyValue(prob: number, odds: number, marketProb: number | null = null): { edge: number; kelly: number } | null {
   if (!(odds > 1) || !(prob > 0 && prob < 1)) return null;
-  const edge = prob * odds - 1;
-  const kelly = Math.min(KELLY_MAX_STAKE, (edge / (odds - 1)) * KELLY_SCALE);
-  return edge > VALUE_MIN_EDGE && kelly >= VALUE_MIN_KELLY ? { edge, kelly } : null;
+  const rawEdge = prob * odds - 1;
+  const effProb = shrinkDivergence(prob, marketProb);
+  const effEdge = effProb * odds - 1;
+  const kelly = Math.min(KELLY_MAX_STAKE, (effEdge / (odds - 1)) * KELLY_SCALE);
+  return rawEdge > VALUE_MIN_EDGE && effEdge > VALUE_MIN_EDGE && kelly >= VALUE_MIN_KELLY ? { edge: rawEdge, kelly } : null;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -255,6 +329,17 @@ async function getChampionValuePicks(sb: SupabaseClient): Promise<ChampionValueP
     .not("team_id", "is", null)
     .gt("odds", 1);
 
+  const poolInvSum = new Map<string, number>();
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  for (const r of (rawChp ?? []) as any[]) {
+    if (r.selection_status === "ELIMINATED" || r.pool_status === "CLOSED") continue;
+    const o = Number(r.odds);
+    if (o > 1) {
+      const pid = String(r.hkjc_pool_id);
+      poolInvSum.set(pid, (poolInvSum.get(pid) ?? 0) + 1 / o);
+    }
+  }
+
   const out: ChampionValuePick[] = [];
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   for (const r of (rawChp ?? []) as any[]) {
@@ -263,7 +348,11 @@ async function getChampionValuePicks(sb: SupabaseClient): Promise<ChampionValueP
     const tid = Number(r.team_id);
     const odds = Number(r.odds);
     const modelProb = probByLeagueTeam.get(`${lid}:${tid}`) ?? 0;
-    const val = kellyValue(modelProb, odds);
+    const invTotal = poolInvSum.get(String(r.hkjc_pool_id)) ?? 0;
+    const marketProb = invTotal >= 0.99 ? (1 / odds) / invTotal : null;
+    const overround = invTotal >= 0.99 ? invTotal - 1 : null;
+    const divergence = marketProb != null ? modelProb - marketProb : null;
+    const val = kellyValue(modelProb, odds, marketProb);
     if (!val) continue;
     const { edge, kelly } = val;
 
@@ -285,6 +374,10 @@ async function getChampionValuePicks(sb: SupabaseClient): Promise<ChampionValueP
         transfermarkt_id: tm?.transfermarkt_id ?? null,
       },
       model_prob: Math.round(modelProb * 10000) / 10000,
+      market_prob: marketProb != null ? Math.round(marketProb * 10000) / 10000 : null,
+      overround: overround != null ? Math.round(overround * 10000) / 10000 : null,
+      divergence: divergence != null ? Math.round(divergence * 10000) / 10000 : null,
+      is_divergence_alert: divergence != null && divergence > DIV_ALERT_THRESHOLD,
       hkjc_odds: odds,
       edge: Math.round(edge * 10000) / 10000,
       kelly_fraction: Math.round(kelly * 10000) / 10000,
@@ -322,7 +415,7 @@ export async function getTeamDetail(teamId: number): Promise<TeamDetailData | nu
 export async function getCalibration(): Promise<CalibrationRow[]> {
   const sb = getSupabase();
   if (!sb) return [];
-  const rows = ((await sb.from("calibration_metrics").select("*").eq("scope", "all")).data ?? []) as CalibrationRow[];
+  const rows = ((await sb.from("calibration_metrics").select("*").in("scope", ["all", "hkjc_model", "hkjc_market"])).data ?? []) as CalibrationRow[];
   return rows.sort((a, b) => (PERIOD_ORDER.indexOf(a.period) + 1 || 99) - (PERIOD_ORDER.indexOf(b.period) + 1 || 99));
 }
 
@@ -331,7 +424,7 @@ export async function getValuePicks(): Promise<ValuePickItem[]> {
   if (!sb) return [];
   const [{ data }, champPicks] = await Promise.all([
     sb.from("value_picks")
-      .select(`match_id, market, selection, line, model_prob, hkjc_odds, edge, kelly_fraction,
+      .select(`match_id, market, selection, line, model_prob, market_prob, overround, divergence, is_divergence_alert, hkjc_odds, edge, kelly_fraction,
         match:matches!inner(kickoff_at, status, ${MATCH_CORE_SELECT})`)
       .eq("match.status", "incomplete").order("kelly_fraction", { ascending: false }).limit(100),
     getChampionValuePicks(sb),
@@ -346,7 +439,12 @@ export async function getValuePicks(): Promise<ValuePickItem[]> {
       kind: "match",
       id: `match-${r.match_id}-${r.market}-${r.selection}`,
       match_id: r.match_id, market: r.market, selection: r.selection, line: r.line,
-      model_prob: r.model_prob, hkjc_odds: r.hkjc_odds, edge: r.edge, kelly_fraction: r.kelly_fraction,
+      model_prob: r.model_prob,
+      market_prob: r.market_prob ?? null,
+      overround: r.overround ?? null,
+      divergence: r.divergence ?? null,
+      is_divergence_alert: Boolean(r.is_divergence_alert),
+      hkjc_odds: r.hkjc_odds, edge: r.edge, kelly_fraction: r.kelly_fraction,
       kickoff_at: m.kickoff_at, league, home, away, pred: preds.find((p) => !p.is_prematch) ?? preds[0] ?? null,
     }];
   });

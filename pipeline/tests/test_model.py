@@ -7,7 +7,17 @@ import pytest
 
 from football.config import ModelParams
 from football.model.calibration import evaluate_predictions
-from football.model.probs import expected_goals, kelly_fraction, match_probs, score_matrix, team_rating
+from football.model.probs import (
+    devig_probs,
+    expected_goals,
+    kelly_fraction,
+    match_probs,
+    score_matrix,
+    settle_had,
+    settle_hdc,
+    shrink_divergence,
+    team_rating,
+)
 from football.model.solver import MatchInput, TeamInput, _hierarchical_reg, compute_match_weights, fit_dixon_coles
 from football.model.target import calibrate_targets
 from football.model.tune import DEFAULT_SEARCH_GRID, tune_hyperparameters
@@ -41,6 +51,28 @@ def test_score_matrix_handicap_and_kelly():
     # Value picks filter out extreme longshots below 25% model probability
     picks = _collect_picks(1, "HAD", None, [("A", 0.20, 7.0), ("H", 0.30, 4.0)])
     assert len(picks) == 1 and picks[0][2] == "H"
+
+    # Full-market de-vigging, divergence shrinkage, and alert flag
+    mkt_p, ov = devig_probs([2.0, 3.4, 3.6])
+    assert ov is not None and ov > 0.05 and np.isclose(sum(mkt_p), 1.0, atol=1e-9)
+    assert devig_probs([2.0, None, 3.6]) == ([None, None, None], None)
+
+    # Extreme positive divergence (>10%) shrinks Kelly sizing and flags alert (>12%)
+    assert shrink_divergence(0.38, 0.30) == pytest.approx(0.38)
+    assert shrink_divergence(0.50, 0.25) == pytest.approx(0.25 + 0.10 + 0.20 * 0.15)
+    full_picks = _collect_picks(2, "HAD", None, [("H", 0.48, 3.5), ("D", 0.26, 3.4), ("A", 0.26, 2.0)])
+    h_pick = next(p for p in full_picks if p[2] == "H")
+    assert h_pick[8] is not None and h_pick[9] is not None and h_pick[10] > 0.12 and h_pick[11] is True
+    # Shrunk Kelly should be strictly lower than unshrunk Kelly on extreme divergence
+    _, raw_k = kelly_fraction(0.48, 3.5)
+    assert h_pick[7] < raw_k
+
+    # Settlement helpers (HAD & split-line HDC)
+    assert settle_had(2, 1, "H", 2.1) == pytest.approx(1.1)
+    assert settle_had(1, 1, "H", 2.1) == pytest.approx(-1.0)
+    assert settle_hdc(2, 1, "-0.5/-1.0", "H", 2.0) == pytest.approx(0.5)  # half-win
+    assert settle_hdc(2, 1, "-0.5/-1.0", "A", 1.9) == pytest.approx(-0.5)  # half-loss
+    assert settle_hdc(1, 1, "0.0", "H", 1.9) == pytest.approx(0.0)  # push
 
 
 def test_target_auto_calibration_and_legacy_params():

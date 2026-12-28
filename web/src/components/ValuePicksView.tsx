@@ -6,8 +6,8 @@ import { EmptyState, LeagueLogo, ProbBar, SortTh, Tabs, TeamLink, formatTime } f
 import { useApp } from "@/lib/i18n";
 import type { ValuePickItem } from "@/lib/supabase";
 
-type MarketFilter = "ALL" | "HAD" | "HDC" | "CHP";
-type PickSortKey = "kickoff_at" | "market" | "model_prob" | "hkjc_odds" | "edge" | "kelly_fraction";
+type MarketFilter = "ALL" | "HDC" | "HAD" | "CHP";
+type PickSortKey = "kickoff_at" | "market" | "model_prob" | "market_prob" | "hkjc_odds" | "edge" | "kelly_fraction";
 
 function formatHandicap(line: string | null, selection: string): string | null {
   if (!line) return null;
@@ -25,22 +25,30 @@ function formatHandicap(line: string | null, selection: string): string | null {
     .join("/");
 }
 
-const MARKET_ORDER: Record<ValuePickItem["market"], number> = { HAD: 0, HDC: 1, CHP: 2 };
+const MARKET_ORDER: Record<ValuePickItem["market"], number> = { HDC: 0, HAD: 1, CHP: 2 };
 
 export function ValuePicksView({ picks }: { picks: ValuePickItem[] }) {
   const { t, pickName } = useApp();
   const [market, setMarket] = useState<MarketFilter>("ALL");
+  const [hideHighDiv, setHideHighDiv] = useState(false);
   const [sortKey, setSortKey] = useState<PickSortKey>("kelly_fraction");
   const [sortDesc, setSortDesc] = useState(true);
 
   const counts = useMemo(() => {
-    const c = { HAD: 0, HDC: 0, CHP: 0 };
-    for (const p of picks) c[p.market]++;
+    const c = { HDC: 0, HAD: 0, CHP: 0, alerts: 0 };
+    for (const p of picks) {
+      c[p.market]++;
+      if (p.is_divergence_alert) c.alerts++;
+    }
     return c;
   }, [picks]);
 
   const list = useMemo(() => {
-    const sub = market === "ALL" ? picks : picks.filter((p) => p.market === market);
+    const sub = picks.filter((p) => {
+      if (market !== "ALL" && p.market !== market) return false;
+      if (hideHighDiv && p.is_divergence_alert) return false;
+      return true;
+    });
     return sub.toSorted((a, b) => {
       if (sortKey === "kickoff_at") {
         const ta = a.kind === "match" ? new Date(a.kickoff_at).getTime() : null;
@@ -54,12 +62,14 @@ export function ValuePicksView({ picks }: { picks: ValuePickItem[] }) {
       let cmp = 0;
       if (sortKey === "market") {
         cmp = MARKET_ORDER[a.market] - MARKET_ORDER[b.market];
+      } else if (sortKey === "market_prob") {
+        cmp = (a.market_prob ?? -1) - (b.market_prob ?? -1);
       } else {
         cmp = a[sortKey] - b[sortKey];
       }
       return (sortDesc ? -cmp : cmp) || b.kelly_fraction - a.kelly_fraction;
     });
-  }, [picks, market, sortKey, sortDesc]);
+  }, [picks, market, hideHighDiv, sortKey, sortDesc]);
 
   const showMatchCols = list.some((p) => p.kind === "match");
 
@@ -85,11 +95,28 @@ export function ValuePicksView({ picks }: { picks: ValuePickItem[] }) {
           onChange={setMarket}
           options={[
             { value: "ALL", label: `${t("all")} (${picks.length})` },
-            { value: "HAD", label: `${t("had")} (${counts.HAD})` },
             { value: "HDC", label: `${t("hdc")} (${counts.HDC})` },
+            { value: "HAD", label: `${t("had")} (${counts.HAD})` },
             { value: "CHP", label: `${t("chp")} (${counts.CHP})` },
           ]}
         />
+        {counts.alerts > 0 ? (
+          <button
+            type="button"
+            onClick={() => setHideHighDiv((v) => !v)}
+            className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+              hideHighDiv
+                ? "border-amber-500/60 bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+            }`}
+          >
+            {t("hideHighDiv")} ({counts.alerts})
+          </button>
+        ) : null}
+      </div>
+
+      <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3.5 py-2 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-400">
+        {t("valueRiskBanner")}
       </div>
 
       {list.length === 0 ? <EmptyState /> : (
@@ -103,6 +130,7 @@ export function ValuePicksView({ picks }: { picks: ValuePickItem[] }) {
                 <SortTh label={t("market")} active={sortKey === "market"} desc={sortDesc} align="left" className="px-3" onClick={() => onSort("market")} />
                 <th className="px-3 py-2.5">{t("selection")}</th>
                 <SortTh label={t("modelProb")} active={sortKey === "model_prob"} desc={sortDesc} className="px-3" onClick={() => onSort("model_prob")} />
+                <SortTh label={t("marketProb")} active={sortKey === "market_prob"} desc={sortDesc} className="px-3" onClick={() => onSort("market_prob")} />
                 <SortTh label={t("hkjcOdds")} active={sortKey === "hkjc_odds"} desc={sortDesc} className="px-3" onClick={() => onSort("hkjc_odds")} />
                 <SortTh label={t("edge")} active={sortKey === "edge"} desc={sortDesc} className="px-3" onClick={() => onSort("edge")} />
                 <SortTh label={t("kelly")} active={sortKey === "kelly_fraction"} desc={sortDesc} className="px-4" onClick={() => onSort("kelly_fraction")} />
@@ -111,6 +139,8 @@ export function ValuePicksView({ picks }: { picks: ValuePickItem[] }) {
             <tbody className="divide-y divide-slate-100 tabular-nums dark:divide-slate-800/80">
               {list.map((p) => {
                 const displayLine = p.kind === "match" && p.market === "HDC" ? formatHandicap(p.line, p.selection) : null;
+                const divPct = p.divergence != null ? `${p.divergence >= 0 ? "+" : ""}${(p.divergence * 100).toFixed(1)}%` : null;
+                const vigTip = p.overround != null ? `${t("avgVig")}: ${(p.overround * 100).toFixed(1)}%` : undefined;
                 return (
                   <tr key={p.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                     <td className="px-4 py-2.5">
@@ -148,7 +178,9 @@ export function ValuePicksView({ picks }: { picks: ValuePickItem[] }) {
                         </td>
                       </>
                     ) : null}
-                    <td className="whitespace-nowrap px-3 py-2.5 text-xs font-medium">{formatMarket(p.market)}</td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-xs font-medium" title={vigTip}>
+                      {formatMarket(p.market)}
+                    </td>
                     <td className="whitespace-nowrap px-3 py-2.5 font-semibold">
                       {p.kind === "champion" ? (
                         <TeamLink team={p.team} size={18} />
@@ -158,11 +190,30 @@ export function ValuePicksView({ picks }: { picks: ValuePickItem[] }) {
                           {displayLine ? <span className="ml-1 text-xs font-medium text-slate-500 dark:text-slate-400">({displayLine})</span> : null}
                         </>
                       )}
+                      {p.is_divergence_alert ? (
+                        <span
+                          title={divPct ? `${t("modelProb")} − ${t("marketProb")}: ${divPct}` : undefined}
+                          className="ml-1.5 inline-flex items-center rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                        >
+                          ⚠ {t("checkNews")}
+                        </span>
+                      ) : null}
                     </td>
                     <td className="px-3 py-2.5 text-right">{(p.model_prob * 100).toFixed(1)}%</td>
+                    <td className="px-3 py-2.5 text-right text-slate-500 dark:text-slate-400" title={vigTip}>
+                      {p.market_prob != null ? `${(p.market_prob * 100).toFixed(1)}%` : "—"}
+                    </td>
                     <td className="px-3 py-2.5 text-right">{p.hkjc_odds.toFixed(2)}</td>
                     <td className="px-3 py-2.5 text-right text-slate-500">+{(p.edge * 100).toFixed(1)}%</td>
-                    <td className="px-4 py-2.5 text-right font-semibold text-emerald-600 dark:text-emerald-400">{(p.kelly_fraction * 100).toFixed(1)}%</td>
+                    <td
+                      className={`px-4 py-2.5 text-right font-semibold ${
+                        p.is_divergence_alert
+                          ? "text-amber-600 dark:text-amber-400"
+                          : "text-emerald-600 dark:text-emerald-400"
+                      }`}
+                    >
+                      {(p.kelly_fraction * 100).toFixed(1)}%
+                    </td>
                   </tr>
                 );
               })}

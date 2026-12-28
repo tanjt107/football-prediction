@@ -305,6 +305,7 @@ def parse_hkjc_match(raw: dict[str, Any]) -> dict[str, Any]:
     return {
         "hkjc_match_id": str(raw["id"]),
         **_hkjc_match_meta(raw),
+        "is_prematch": (raw.get("status") or "PREEVENT") == "PREEVENT",
         "is_neutral": ((raw.get("venue") or {}).get("code") or "").upper() == "N",
         "had_h": had.get("H"),
         "had_d": had.get("D"),
@@ -531,12 +532,18 @@ def ingest_hkjc(db: Database, proxy_url: str = "") -> int:
                 lid = int(hit["league_id"])
                 lg_map[m["hkjc_tournament_id"]] = lid
                 lg_updates[lid] = (m["hkjc_tournament_id"], m["tournament_name_zh"])
+            pre = bool(m.get("is_prematch", True)) and m["kickoff_at"] > now
             rows.append((
                 m["hkjc_match_id"], int(hit["id"]) if hit else None, lid, hid, aid, m["kickoff_at"],
                 m["hkjc_tournament_id"], m["tournament_name_en"], m["tournament_name_zh"],
                 m["hkjc_home_id"], m["home_name_en"], m["home_name_zh"],
                 m["hkjc_away_id"], m["away_name_en"], m["away_name_zh"],
-                m["is_neutral"], m["had_h"], m["had_d"], m["had_a"], m["hdc_line"], m["hdc_h"], m["hdc_a"],
+                m["is_neutral"],
+                m["had_h"] if pre else None, m["had_d"] if pre else None, m["had_a"] if pre else None,
+                m["hdc_line"] if pre else None, m["hdc_h"] if pre else None, m["hdc_a"] if pre else None,
+                m["had_h"] if pre else None, m["had_d"] if pre else None, m["had_a"] if pre else None,
+                m["hdc_line"] if pre else None, m["hdc_h"] if pre else None, m["hdc_a"] if pre else None,
+                pre,
             ))
 
         _apply_links(db, tm_updates, lg_updates)
@@ -546,15 +553,29 @@ def ingest_hkjc(db: Database, proxy_url: str = "") -> int:
               (hkjc_match_id, match_id, league_id, home_team_id, away_team_id, kickoff_at,
                hkjc_tournament_id, tournament_name_en, tournament_name_zh,
                hkjc_home_id, home_name_en, home_name_zh, hkjc_away_id, away_name_en, away_name_zh,
-               is_neutral, had_h, had_d, had_a, hdc_line, hdc_h, hdc_a, updated_at)
-            values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now())
+               is_neutral, had_h, had_d, had_a, hdc_line, hdc_h, hdc_a,
+               open_had_h, open_had_d, open_had_a, open_hdc_line, open_hdc_h, open_hdc_a,
+               is_prematch_close, updated_at)
+            values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now())
             on conflict (hkjc_match_id) do update set
               match_id = coalesce(excluded.match_id, public.hkjc_odds.match_id),
               league_id = coalesce(excluded.league_id, public.hkjc_odds.league_id),
               home_team_id = coalesce(excluded.home_team_id, public.hkjc_odds.home_team_id),
               away_team_id = coalesce(excluded.away_team_id, public.hkjc_odds.away_team_id),
-              had_h = excluded.had_h, had_d = excluded.had_d, had_a = excluded.had_a,
-              hdc_line = excluded.hdc_line, hdc_h = excluded.hdc_h, hdc_a = excluded.hdc_a, updated_at = now()
+              open_had_h = coalesce(public.hkjc_odds.open_had_h, excluded.open_had_h),
+              open_had_d = coalesce(public.hkjc_odds.open_had_d, excluded.open_had_d),
+              open_had_a = coalesce(public.hkjc_odds.open_had_a, excluded.open_had_a),
+              open_hdc_line = coalesce(public.hkjc_odds.open_hdc_line, excluded.open_hdc_line),
+              open_hdc_h = coalesce(public.hkjc_odds.open_hdc_h, excluded.open_hdc_h),
+              open_hdc_a = coalesce(public.hkjc_odds.open_hdc_a, excluded.open_hdc_a),
+              had_h = case when excluded.is_prematch_close then coalesce(excluded.had_h, public.hkjc_odds.had_h) else public.hkjc_odds.had_h end,
+              had_d = case when excluded.is_prematch_close then coalesce(excluded.had_d, public.hkjc_odds.had_d) else public.hkjc_odds.had_d end,
+              had_a = case when excluded.is_prematch_close then coalesce(excluded.had_a, public.hkjc_odds.had_a) else public.hkjc_odds.had_a end,
+              hdc_line = case when excluded.is_prematch_close then coalesce(excluded.hdc_line, public.hkjc_odds.hdc_line) else public.hkjc_odds.hdc_line end,
+              hdc_h = case when excluded.is_prematch_close then coalesce(excluded.hdc_h, public.hkjc_odds.hdc_h) else public.hkjc_odds.hdc_h end,
+              hdc_a = case when excluded.is_prematch_close then coalesce(excluded.hdc_a, public.hkjc_odds.hdc_a) else public.hkjc_odds.hdc_a end,
+              is_prematch_close = public.hkjc_odds.is_prematch_close or excluded.is_prematch_close,
+              updated_at = now()
             """,
             rows,
         )

@@ -32,7 +32,9 @@ def test_parse_hkjc_match_had_hdc_and_neutral():
     }
     parsed = parse_hkjc_match(raw)
     assert parsed["hkjc_match_id"] == "5001"
+    assert parsed["is_prematch"] is True
     assert parsed["is_neutral"] is True
+    assert parse_hkjc_match({**raw, "status": "FIRSTHALF"})["is_prematch"] is False
     assert parsed["had_h"] == 2.10 and parsed["had_d"] == 3.40 and parsed["had_a"] == 3.10
     assert parsed["hdc_line"] == "-0.5/-1.0" and parsed["hdc_h"] == 1.95
 

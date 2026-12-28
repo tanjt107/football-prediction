@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from typing import Sequence
 
 import numpy as np
 
@@ -101,6 +102,49 @@ def kelly_fraction(
         return 0.0, 0.0
     edge = model_prob * decimal_odds - 1.0
     return (edge, min(max_stake, (edge / (decimal_odds - 1.0)) * fraction)) if edge > 0 else (edge, 0.0)
+
+
+def devig_probs(odds: Sequence[float | None]) -> tuple[list[float | None], float | None]:
+    """Convert a complete decimal-odds pool into multiplicative de-vigged fair probs + overround."""
+    if len(odds) < 2 or any(o is None or float(o) <= 1.0 for o in odds):
+        return [None] * len(odds), None
+    inv = [1.0 / float(o) for o in odds]
+    total = sum(inv)
+    if total < 0.99:
+        return [None] * len(odds), None
+    return [x / total for x in inv], total - 1.0
+
+
+def shrink_divergence(
+    model_prob: float, market_prob: float | None, cap: float = 0.10, tail_weight: float = 0.20
+) -> float:
+    """Dampen extreme positive model-vs-market divergences to protect Kelly sizing from unmodeled news."""
+    if market_prob is None:
+        return model_prob
+    div = model_prob - market_prob
+    if div <= cap:
+        return model_prob
+    return min(0.999, market_prob + cap + tail_weight * (div - cap))
+
+
+def settle_had(home_goals: int, away_goals: int, selection: str, decimal_odds: float) -> float:
+    actual = "H" if home_goals > away_goals else ("A" if home_goals < away_goals else "D")
+    return (decimal_odds - 1.0) if selection == actual else -1.0
+
+
+def settle_hdc(
+    home_goals: int, away_goals: int, handicap: str, selection: str, decimal_odds: float
+) -> float:
+    lines = [float(x) for x in str(handicap).strip("[] ").split("/") if x.strip()] or [0.0]
+    diff = home_goals - away_goals
+    ret = 0.0
+    for line in lines:
+        adj = diff + line
+        if selection == "H":
+            ret += decimal_odds if adj > 1e-9 else (1.0 if abs(adj) <= 1e-9 else 0.0)
+        else:
+            ret += decimal_odds if adj < -1e-9 else (1.0 if abs(adj) <= 1e-9 else 0.0)
+    return (ret / len(lines)) - 1.0
 
 
 def sample_scorelines(

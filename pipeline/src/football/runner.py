@@ -9,7 +9,17 @@ import numpy as np
 from football.config import CUP_SIM_DEFAULTS, DEFAULT_PARAMS, LEAGUE_DISPLAY_ORDER, LEAGUE_SIM_DEFAULTS, SOLVER_THRESHOLDS, CupSimConfig, ModelParams
 from football.db import Database
 from football.model.calibration import evaluate_predictions
-from football.model.probs import expected_goals, kelly_fraction, match_outcome, match_probs
+from football.model.probs import (
+    DEFAULT_RHO,
+    devig_probs,
+    expected_goals,
+    kelly_fraction,
+    match_outcome,
+    match_probs,
+    settle_had,
+    settle_hdc,
+    shrink_divergence,
+)
 from football.model.simulator import SimMatch, SimMatchImportance, SimTeam, normalize_round_key, simulate_cup, simulate_league
 from football.model.solver import MatchInput, TeamInput, fit_dixon_coles
 from football.model.tune import iter_walk_forward, tune_hyperparameters
@@ -73,13 +83,35 @@ def _to_sim_match(m: dict[str, Any]) -> SimMatch:
     return SimMatch(int(m["home_team_id"]), int(m["away_team_id"]), m["home_goals"], m["away_goals"], bool(m["is_neutral"]), mid)
 
 
+DIVERGENCE_ALERT_THRESHOLD = 0.12
+
+
 def _collect_picks(match_id: int, market: str, line: str | None, pairs: list[tuple[str, float, float | None]]) -> list[tuple]:
+    mkt_probs, overround = devig_probs([odd for _, _, odd in pairs])
     out = []
-    for sel, prob, odd in pairs:
-        if odd and prob >= 0.25:
-            edge, stake = kelly_fraction(prob, float(odd))
-            if edge > 0.03 and stake >= 0.005:
-                out.append((match_id, market, sel, line, round(prob, 4), float(odd), round(edge, 4), round(stake, 4)))
+    for (sel, prob, odd), mkt_p in zip(pairs, mkt_probs):
+        if not odd or prob < 0.25:
+            continue
+        odd_f = float(odd)
+        raw_edge = prob * odd_f - 1.0
+        div = (prob - mkt_p) if mkt_p is not None else None
+        p_eff = shrink_divergence(prob, mkt_p)
+        eff_edge, stake = kelly_fraction(p_eff, odd_f)
+        if raw_edge > 0.03 and eff_edge > 0.03 and stake >= 0.005:
+            out.append((
+                match_id,
+                market,
+                sel,
+                line,
+                round(prob, 4),
+                odd_f,
+                round(raw_edge, 4),
+                round(stake, 4),
+                round(mkt_p, 4) if mkt_p is not None else None,
+                round(overround, 4) if overround is not None else None,
+                round(div, 4) if div is not None else None,
+                bool(div is not None and div > DIVERGENCE_ALERT_THRESHOLD),
+            ))
     return out
 
 
@@ -202,11 +234,16 @@ def run_solve(db: Database, team_type: TeamType) -> None:
     db.execute("delete from public.value_picks where match_id in (select m.id from public.matches m join public.leagues l on l.id = m.league_id where l.type = %s)", (team_type,))
     db.executemany(
         """
-        insert into public.value_picks (match_id, market, selection, line, model_prob, hkjc_odds, edge, kelly_fraction, updated_at)
-        values (%s,%s,%s,%s,%s,%s,%s,%s,now())
+        insert into public.value_picks
+          (match_id, market, selection, line, model_prob, hkjc_odds, edge, kelly_fraction,
+           market_prob, overround, divergence, is_divergence_alert, updated_at)
+        values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now())
         on conflict (match_id, market, selection) do update set
           line=excluded.line, model_prob=excluded.model_prob, hkjc_odds=excluded.hkjc_odds,
-          edge=excluded.edge, kelly_fraction=excluded.kelly_fraction, updated_at=now()
+          edge=excluded.edge, kelly_fraction=excluded.kelly_fraction,
+          market_prob=excluded.market_prob, overround=excluded.overround,
+          divergence=excluded.divergence, is_divergence_alert=excluded.is_divergence_alert,
+          updated_at=now()
         """,
         picks,
     )
@@ -420,25 +457,104 @@ def run_simulate(db: Database, n_sims: int = 10_000) -> None:
         logging.info("Simulated %s (%d teams, cup=%s, importance=%d)", lg["footystats_name"], len(outs), not lg["is_league"], len(importance_rows))
 
 
-def _save_calibration(db: Database, samples: list[tuple[datetime, list[float], int]], now: datetime) -> None:
+def _save_calibration(
+    db: Database,
+    samples: list[tuple[datetime, list[float], int]],
+    now: datetime,
+    scope: str = "all",
+    meta_by_period: dict[str, dict[str, Any]] | None = None,
+) -> None:
     for period, days in (("90d", 90), ("365d", 365), ("all", 3650)):
         sub = [x for x in samples if x[0] >= now - timedelta(days=days)]
         if not sub:
             continue
         s = evaluate_predictions(np.array([x[1] for x in sub], dtype=np.float64), np.array([x[2] for x in sub], dtype=np.int32))
+        if scope.startswith("hkjc_"):
+            prev = db.fetch_one(
+                "select matches_count from public.calibration_metrics where period = %s and scope = %s",
+                (period, scope),
+            )
+            if prev and int(prev["matches_count"]) > s.matches_count * 2:
+                continue
+        meta = (meta_by_period or {}).get(period)
         db.execute(
             """
-            insert into public.calibration_metrics (period, scope, matches_count, log_loss, rps, brier_score, accuracy, bins, updated_at)
-            values (%s,'all',%s,%s,%s,%s,%s,%s,now())
+            insert into public.calibration_metrics (period, scope, matches_count, log_loss, rps, brier_score, accuracy, bins, meta, updated_at)
+            values (%s,%s,%s,%s,%s,%s,%s,%s,%s,now())
             on conflict (period, scope) do update set
               matches_count=excluded.matches_count, log_loss=excluded.log_loss, rps=excluded.rps,
-              brier_score=excluded.brier_score, accuracy=excluded.accuracy, bins=excluded.bins, updated_at=now()
+              brier_score=excluded.brier_score, accuracy=excluded.accuracy, bins=excluded.bins,
+              meta=excluded.meta, updated_at=now()
             """,
-            (period, s.matches_count, s.log_loss, s.rps, s.brier_score, s.accuracy, [b.__dict__ for b in s.bins]),
+            (period, scope, s.matches_count, s.log_loss, s.rps, s.brier_score, s.accuracy, [b.__dict__ for b in s.bins], meta),
         )
 
 
+def _summarize_backtest_rows(rows: list[dict[str, Any]], now: datetime) -> dict[str, dict[str, Any]]:
+    meta_by_period: dict[str, dict[str, Any]] = {}
+    for period, days in (("90d", 90), ("365d", 365), ("all", 3650)):
+        sub = [r for r in rows if r["kickoff_at"] >= now - timedelta(days=days)]
+        if not sub:
+            continue
+        p_mod = np.array([[r["prob_home"], r["prob_draw"], r["prob_away"]] for r in sub], dtype=np.float64)
+        p_mkt = np.array([r["mkt_probs"] for r in sub], dtype=np.float64)
+        y = np.array([r["outcome"] for r in sub], dtype=np.int32)
+
+        best_w, best_ll = 0.0, 999.0
+        for w in np.linspace(0.0, 1.0, 21):
+            ll = evaluate_predictions(w * p_mod + (1.0 - w) * p_mkt, y).log_loss
+            if ll < best_ll:
+                best_ll, best_w = ll, float(w)
+
+        had_overrounds = [r["had_overround"] for r in sub if r["had_overround"] is not None]
+        hdc_overrounds = [r["hdc_overround"] for r in sub if r["hdc_overround"] is not None]
+
+        buckets: dict[str, list[tuple[float, float]]] = {
+            "had_all": [],
+            "had_low_div": [],
+            "hdc_all": [],
+            "hdc_low_div": [],
+        }
+        for r in sub:
+            hg, ag = int(r["home_goals"]), int(r["away_goals"])
+            for pick in _collect_picks(0, "HAD", None, [("H", r["prob_home"], r["had_h"]), ("D", r["prob_draw"], r["had_d"]), ("A", r["prob_away"], r["had_a"])]):
+                prof = settle_had(hg, ag, pick[2], pick[5])
+                buckets["had_all"].append((prof, pick[7]))
+                if not pick[11]:
+                    buckets["had_low_div"].append((prof, pick[7]))
+            if r["hdc_line"] and r["hdc_h"] and r["hdc_a"]:
+                ah_h, _, ah_a = match_probs(float(r["home_exp"]), float(r["away_exp"]), str(r["hdc_line"]), float(r["rho"]))
+                if (non_push := ah_h + ah_a) > 0:
+                    for pick in _collect_picks(0, "HDC", str(r["hdc_line"]), [("H", ah_h / non_push, r["hdc_h"]), ("A", ah_a / non_push, r["hdc_a"])]):
+                        prof = settle_hdc(hg, ag, str(r["hdc_line"]), pick[2], pick[5])
+                        buckets["hdc_all"].append((prof, pick[7]))
+                        if not pick[11]:
+                            buckets["hdc_low_div"].append((prof, pick[7]))
+
+        def _agg(items: list[tuple[float, float]]) -> dict[str, Any]:
+            if not items:
+                return {"n": 0, "flat_roi": None, "kelly_yield": None}
+            profs = [p for p, _ in items]
+            staked = sum(k for _, k in items)
+            k_prof = sum(p * k for p, k in items)
+            return {
+                "n": len(items),
+                "flat_roi": round(sum(profs) / len(profs), 4),
+                "kelly_yield": round(k_prof / staked, 4) if staked > 0 else None,
+            }
+
+        meta_by_period[period] = {
+            "overround_had": round(sum(had_overrounds) / len(had_overrounds), 4) if had_overrounds else None,
+            "overround_hdc": round(sum(hdc_overrounds) / len(hdc_overrounds), 4) if hdc_overrounds else None,
+            "blend_weight": round(best_w, 2),
+            "blend_log_loss": round(best_ll, 6),
+            "backtest": {k: _agg(v) for k, v in buckets.items()},
+        }
+    return meta_by_period
+
+
 def run_calibrate(db: Database) -> None:
+    now = datetime.now(timezone.utc)
     rows = db.fetch_all(
         """
         select m.kickoff_at, p.prob_home, p.prob_draw, p.prob_away, m.home_goals, m.away_goals
@@ -447,7 +563,48 @@ def run_calibrate(db: Database) -> None:
         """
     )
     samples = [(r["kickoff_at"], [r["prob_home"], r["prob_draw"], r["prob_away"]], match_outcome(r["home_goals"], r["away_goals"])) for r in rows]
-    _save_calibration(db, samples, datetime.now(timezone.utc))
+    _save_calibration(db, samples, now, scope="all")
+
+    hkjc_rows = db.fetch_all(
+        """
+        select m.kickoff_at, m.home_goals, m.away_goals,
+               p.home_exp, p.away_exp, p.prob_home, p.prob_draw, p.prob_away,
+               coalesce(sr.rho, %s) as rho,
+               o.had_h, o.had_d, o.had_a, o.hdc_line, o.hdc_h, o.hdc_a
+        from public.match_predictions p
+        join public.matches m on m.id = p.match_id
+        left join public.solver_runs sr on sr.id = p.run_id
+        join lateral (
+          select had_h, had_d, had_a, hdc_line, hdc_h, hdc_a
+          from public.hkjc_odds
+          where match_id = m.id and is_prematch_close
+            and had_h > 1 and had_d > 1 and had_a > 1
+          order by abs(extract(epoch from (kickoff_at - m.kickoff_at))) asc, updated_at desc
+          limit 1
+        ) o on true
+        where p.is_prematch and m.status = 'complete' and m.home_goals is not null and m.away_goals is not null
+        """,
+        (DEFAULT_RHO,),
+    )
+    enriched = []
+    for r in hkjc_rows:
+        mkt_p, had_ov = devig_probs([r["had_h"], r["had_d"], r["had_a"]])
+        if had_ov is None or any(x is None for x in mkt_p):
+            continue
+        _, hdc_ov = devig_probs([r["hdc_h"], r["hdc_a"]])
+        enriched.append({
+            **r,
+            "outcome": match_outcome(int(r["home_goals"]), int(r["away_goals"])),
+            "mkt_probs": [float(x) for x in mkt_p],
+            "had_overround": had_ov,
+            "hdc_overround": hdc_ov,
+        })
+    if enriched:
+        mod_samples = [(r["kickoff_at"], [r["prob_home"], r["prob_draw"], r["prob_away"]], r["outcome"]) for r in enriched]
+        mkt_samples = [(r["kickoff_at"], r["mkt_probs"], r["outcome"]) for r in enriched]
+        meta_by_period = _summarize_backtest_rows(enriched, now)
+        _save_calibration(db, mod_samples, now, scope="hkjc_model")
+        _save_calibration(db, mkt_samples, now, scope="hkjc_market", meta_by_period=meta_by_period)
 
 
 def run_tune(db: Database, team_type: TeamType) -> None:
