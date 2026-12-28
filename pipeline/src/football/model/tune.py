@@ -60,11 +60,13 @@ def walk_forward_evaluate(
 
 
 DEFAULT_SEARCH_GRID: dict[str, tuple[float, ...]] = {
-    "xg_weight": (0.0, 0.4, 0.6, 0.75),
-    "late_goal_discount": (0.0, 0.3, 0.5),
-    "half_life_days": (90.0, 150.0, 240.0, 365.0),
-    "season_decay": (0.8, 0.9, 1.0),
-    "l2_team": (0.4, 0.75, 1.25),
+    "xg_weight": (0.0, 0.2, 0.35, 0.5),
+    "late_goal_discount": (0.0, 0.25),
+    "half_life_days": (180.0, 270.0, 365.0, 540.0, 730.0),
+    "cross_league_half_life_days": (365.0, 540.0, 730.0),
+    "season_decay": (0.85, 0.95, 1.0),
+    "l2_team": (0.15, 0.25, 0.4, 0.75, 1.25, 2.0, 3.0),
+    "l2_league": (0.2, 0.5, 1.0, 2.0),
     "cup_weight": (0.5, 0.75, 1.0),
     "friendly_weight": (0.3, 0.5, 1.0),
 }
@@ -81,6 +83,7 @@ def tune_hyperparameters(
 ) -> TuneOutcome:
     grid = search_grid or DEFAULT_SEARCH_GRID
     baseline = walk_forward_evaluate(matches, teams, eval_dates, current_params, step_days)
+    logging.info("  baseline -> log_loss=%.5f rps=%.5f (n=%d)", baseline.log_loss, baseline.rps, baseline.matches_count)
     best_params = current_params
     best_metrics = baseline
 
