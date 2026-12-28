@@ -9,15 +9,14 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class ModelParams(BaseModel):
     xg_weight: float = 0.6
-    late_goal_discount: float = 0.4
     half_life_days: float = 150.0
     cross_league_half_life_days: float = 420.0
-    season_decay: float = 0.9
     cup_weight: float = 0.7
     friendly_weight: float = 0.5
     l2_team: float = 0.75
     l2_league: float = 0.5
     l2_home_adv: float = 1.0
+    rating_scale: float = 1.0
 
 
 DEFAULT_PARAMS: dict[Literal["Club", "International"], ModelParams] = {
@@ -26,7 +25,6 @@ DEFAULT_PARAMS: dict[Literal["Club", "International"], ModelParams] = {
         xg_weight=0.5,
         half_life_days=540.0,
         cross_league_half_life_days=540.0,
-        season_decay=1.0,
         cup_weight=1.0,
     ),
 }

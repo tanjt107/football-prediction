@@ -8,9 +8,10 @@ import pytest
 from football.config import ModelParams
 from football.model.calibration import evaluate_predictions
 from football.model.probs import expected_goals, kelly_fraction, match_probs, score_matrix, team_rating
-from football.model.solver import MatchInput, TeamInput, _hierarchical_reg, fit_dixon_coles
-from football.model.target import calibrate_targets, late_leading_adjusted_goals
-from football.model.tune import tune_hyperparameters
+from football.model.solver import MatchInput, TeamInput, _hierarchical_reg, compute_match_weights, fit_dixon_coles
+from football.model.target import calibrate_targets
+from football.model.tune import DEFAULT_SEARCH_GRID, tune_hyperparameters
+from football.runner import _collect_picks
 
 
 def test_score_matrix_handicap_and_kelly():
@@ -33,18 +34,28 @@ def test_score_matrix_handicap_and_kelly():
     assert edge > 0 and 0 < stake <= 0.05
     assert kelly_fraction(0.40, 2.0)[1] == 0.0
 
+    # Value picks filter out extreme longshots below 25% model probability
+    picks = _collect_picks(1, "HAD", None, [("A", 0.20, 7.0), ("H", 0.30, 4.0)])
+    assert len(picks) == 1 and picks[0][2] == "H"
 
-def test_target_auto_calibration_and_late_goal_discount():
-    # Leading by 2 at 90' gets full 0.4 discount -> 1 + 0.6 = 1.6
-    h_adj, a_adj = late_leading_adjusted_goals(2, 0, ["20", "90+3"], [], late_goal_discount=0.4)
-    assert np.isclose(h_adj, 1.6)
-    assert np.isclose(a_adj, 0.0)
 
+def test_target_auto_calibration_and_legacy_params():
     # Auto xG calibration removes systematic xG scale bias (e.g. xG inflated by 1.25x)
     hg = np.array([2.0, 1.0, 0.0, 3.0])
     ag = np.array([1.0, 1.0, 1.0, 0.0])
-    h_out, a_out = calibrate_targets(hg, ag, hg * 0.95, ag * 0.95, hg * 1.25, ag * 1.25, xg_weight=0.6)
+    h_out, a_out = calibrate_targets(hg, ag, hg * 1.25, ag * 1.25, xg_weight=0.6)
     assert np.isclose(h_out.sum() + a_out.sum(), hg.sum() + ag.sum(), atol=1e-9)
+
+    h_zero, a_zero = calibrate_targets(hg, ag, hg * 1.25, ag * 1.25, xg_weight=0.0)
+    assert np.array_equal(h_zero, hg) and np.array_equal(a_zero, ag)
+
+    # Legacy Supabase model_config JSON with removed fields still validates cleanly
+    legacy = ModelParams.model_validate({"late_goal_discount": 0.0, "season_decay": 1.0, "l2_team": 1.25})
+    assert legacy.l2_team == 1.25
+    assert legacy.rating_scale == 1.0
+    assert "rating_scale" in DEFAULT_SEARCH_GRID
+    assert "late_goal_discount" not in DEFAULT_SEARCH_GRID
+    assert "season_decay" not in DEFAULT_SEARCH_GRID
 
 
 def test_hierarchical_regularization_gradient_exact():
@@ -107,6 +118,44 @@ def test_solver_ordering_league_shrinkage_and_bfs_isolation():
     he_h, ae_h = expected_goals(0.3, 0.15, 0.2, -0.1, 0.2, -0.1, is_neutral=False)
     assert np.isclose(he_n, ae_n) and he_h > ae_h
     assert team_rating(0.5, -0.3)[2] > team_rating(-0.2, 0.3)[2]
+
+
+def test_rating_scale_debiasing_preserves_weighted_expected_goals():
+    now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    teams = [TeamInput("A", "EPL"), TeamInput("B", "EPL"), TeamInput("C", "EPL")]
+    matches: list[MatchInput] = []
+    mid = 1
+    for day in range(1, 15):
+        dt = now - timedelta(days=day * 6)
+        matches.append(MatchInput(mid, "England", "A", "B", dt, 3, 1)); mid += 1
+        matches.append(MatchInput(mid, "England", "B", "C", dt, 2, 1)); mid += 1
+        matches.append(MatchInput(mid, "England", "A", "C", dt, 3, 0)); mid += 1
+        matches.append(MatchInput(mid, "England", "C", "A", dt, 1, 2)); mid += 1
+
+    base_params = ModelParams(l2_team=1.25, rating_scale=1.0)
+    scaled_params = ModelParams(l2_team=1.25, rating_scale=1.2)
+    base = fit_dixon_coles(matches, teams, as_of=now, params=base_params)
+    scaled = fit_dixon_coles(matches, teams, as_of=now, params=scaled_params)
+
+    base_tm = {t.id: t for t in base.teams}
+    scaled_tm = {t.id: t for t in scaled.teams}
+    for tid in ("A", "B", "C"):
+        assert np.isclose(scaled_tm[tid].offence, base_tm[tid].offence * 1.2, atol=1e-9)
+        assert np.isclose(scaled_tm[tid].defence, base_tm[tid].defence * 1.2, atol=1e-9)
+
+    # Weighted total expected goals remain unbiased after scaling
+    w = compute_match_weights(matches, now, base_params)
+    base_lg, scaled_lg = base.leagues[0], scaled.leagues[0]
+    exp_base = sum(
+        wi * sum(expected_goals(base_lg.avg_goal, base_lg.home_adv, base_tm[m.home_id].offence, base_tm[m.home_id].defence, base_tm[m.away_id].offence, base_tm[m.away_id].defence, m.is_neutral))
+        for wi, m in zip(w, matches)
+    )
+    exp_scaled = sum(
+        wi * sum(expected_goals(scaled_lg.avg_goal, scaled_lg.home_adv, scaled_tm[m.home_id].offence, scaled_tm[m.home_id].defence, scaled_tm[m.away_id].offence, scaled_tm[m.away_id].defence, m.is_neutral))
+        for wi, m in zip(w, matches)
+    )
+    assert np.isclose(exp_scaled, exp_base, rtol=1e-6)
+    assert scaled_lg.avg_goal < base_lg.avg_goal
 
 
 def test_calibration_metrics_and_tune_guardrail():

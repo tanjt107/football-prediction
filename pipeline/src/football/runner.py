@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import logging
-import re
 from typing import Literal
 
 import numpy as np
@@ -14,13 +13,6 @@ from football.model.probs import expected_goals, kelly_fraction, match_probs
 from football.model.simulator import SimMatch, SimTeam, simulate_cup, simulate_league
 from football.model.solver import MatchInput, TeamInput, fit_dixon_coles
 from football.model.tune import tune_hyperparameters
-
-_YEAR_RE = re.compile(r"(20\d{2})")
-
-
-def _season_year(raw: str | None) -> int | None:
-    years = _YEAR_RE.findall(raw or "")
-    return int(years[-1]) if years else None
 
 
 def _active_params(db: Database, team_type: Literal["Club", "International"]) -> tuple[int | None, ModelParams]:
@@ -44,8 +36,8 @@ def _load_inputs(db: Database, team_type: Literal["Club", "International"]) -> t
         """
         select m.id, l.division, l.is_league, l.footystats_name,
                ht.solver_id as home_id, at.solver_id as away_id, ht.country as hc, at.country as ac,
-               m.kickoff_at, m.home_goals, m.away_goals, m.home_goal_timings, m.away_goal_timings,
-               m.home_xg, m.away_xg, m.is_neutral, m.season_year
+               m.kickoff_at, m.home_goals, m.away_goals,
+               m.home_xg, m.away_xg, m.is_neutral
         from public.matches m
         join public.leagues l on m.league_id = l.id
         join public.teams ht on m.home_team_id = ht.id
@@ -63,8 +55,8 @@ def _load_inputs(db: Database, team_type: Literal["Club", "International"]) -> t
             MatchInput(
                 int(r["id"]), str(r["division"]), str(r["home_id"]), str(r["away_id"]),
                 r["kickoff_at"], int(r["home_goals"]), int(r["away_goals"]),
-                r["home_goal_timings"], r["away_goal_timings"], r["home_xg"], r["away_xg"],
-                bool(r["is_neutral"]), (not r["is_league"]) and (r["hc"] != r["ac"]), tier, _season_year(r["season_year"]),
+                r["home_xg"], r["away_xg"],
+                bool(r["is_neutral"]), (not r["is_league"]) and (r["hc"] != r["ac"]), tier,
             )
         )
     return matches, teams
@@ -73,7 +65,7 @@ def _load_inputs(db: Database, team_type: Literal["Club", "International"]) -> t
 def _collect_picks(match_id: int, market: str, line: str | None, pairs: list[tuple[str, float, float | None]]) -> list[tuple]:
     out = []
     for sel, prob, odd in pairs:
-        if odd and prob >= 0.15:
+        if odd and prob >= 0.25:
             edge, stake = kelly_fraction(prob, float(odd))
             if edge > 0.03 and stake >= 0.005:
                 out.append((match_id, market, sel, line, round(prob, 4), float(odd), round(edge, 4), round(stake, 4)))
@@ -245,8 +237,9 @@ def run_simulate(db: Database, n_sims: int = 10_000) -> None:
             )
             round_cols, pos_count = [], len(sim_teams)
         else:
-            stage = next((st for st in (lg.get("stage_tables") or []) if st.get("teams") or st.get("groups")), None)
-            if not stage:
+            stages = lg.get("stage_tables") or []
+            stage_idx, stage = next(((idx, st) for idx, st in enumerate(stages) if st.get("teams") or st.get("groups")), (None, None))
+            if stage is None or stage_idx is None:
                 continue
             groups_map = [(g["name"], [int(x) for x in g["teams"]]) for g in stage["groups"] if g.get("teams")] if stage.get("groups") else [("League", [int(x) for x in stage["teams"]])]
             stage_ms = [
@@ -254,7 +247,25 @@ def run_simulate(db: Database, n_sims: int = 10_000) -> None:
                 for m in m_rows
                 if m["round_id"] is None or int(m["round_id"]) == int(stage["round_id"])
             ]
-            round_cols, outs = simulate_cup(sim_teams, stage_ms, groups_map, float(lr["avg_goal"]), float(lr["home_adv"]), float(run["rho"]), n_sims=n_sims)
+            # Detect latest knockout stage after the group/league stage that already has drawn fixtures
+            ko_ms: list[SimMatch] | None = None
+            ko_name: str | None = None
+            for post_st in reversed(stages[stage_idx + 1 :]):
+                rid = post_st.get("round_id")
+                if not rid:
+                    continue
+                cand = [
+                    SimMatch(int(m["home_team_id"]), int(m["away_team_id"]), m["home_goals"], m["away_goals"], bool(m["is_neutral"]))
+                    for m in m_rows
+                    if m["round_id"] is not None and int(m["round_id"]) == int(rid)
+                ]
+                if cand:
+                    ko_ms, ko_name = cand, str(post_st.get("round") or "")
+                    break
+            round_cols, outs = simulate_cup(
+                sim_teams, stage_ms, groups_map, float(lr["avg_goal"]), float(lr["home_adv"]), float(run["rho"]),
+                n_sims=n_sims, ko_matches=ko_ms, ko_round_name=ko_name,
+            )
             pos_count = 0
             if not outs:
                 continue

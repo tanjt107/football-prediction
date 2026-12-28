@@ -17,7 +17,7 @@ from football.model.probs import (
     LOG_RATE_MIN,
     team_rating,
 )
-from football.model.target import calibrate_targets, late_leading_adjusted_goals
+from football.model.target import calibrate_targets
 
 PRIOR_LOG_HOME_ADV = 0.12
 
@@ -31,14 +31,11 @@ class MatchInput:
     kickoff_at: datetime
     home_goals: int
     away_goals: int
-    home_goal_timings: Sequence[str | int] | None = None
-    away_goal_timings: Sequence[str | int] | None = None
     home_xg: float | None = None
     away_xg: float | None = None
     is_neutral: bool = False
     is_cross_league: bool = False
     competition_tier: str = "league"
-    season_year: int | None = None
 
 
 @dataclass(frozen=True)
@@ -100,16 +97,12 @@ def find_connected_teams(matches: Sequence[MatchInput]) -> set[str]:
 def compute_match_weights(
     matches: Sequence[MatchInput], as_of: datetime, params: ModelParams
 ) -> np.ndarray:
-    max_season = max((m.season_year for m in matches if m.season_year is not None), default=None)
     tier_mult = {"cup": params.cup_weight, "friendly": params.friendly_weight}
     weights = np.empty(len(matches), dtype=np.float64)
     for i, m in enumerate(matches):
         age = max((as_of - m.kickoff_at).total_seconds() / 86400.0, 0.0)
         hl = params.cross_league_half_life_days if m.is_cross_league else params.half_life_days
-        w = (2.0 ** (-age / max(hl, 1.0))) * tier_mult.get(m.competition_tier, 1.0)
-        if max_season is not None and m.season_year is not None and m.season_year < max_season:
-            w *= params.season_decay ** (max_season - m.season_year)
-        weights[i] = w
+        weights[i] = (2.0 ** (-age / max(hl, 1.0))) * tier_mult.get(m.competition_tier, 1.0)
     return weights
 
 
@@ -193,18 +186,9 @@ def fit_dixon_coles(
 
     hg_raw = np.array([m.home_goals for m in valid], dtype=np.float64)
     ag_raw = np.array([m.away_goals for m in valid], dtype=np.float64)
-    adj = np.array(
-        [
-            late_leading_adjusted_goals(
-                m.home_goals, m.away_goals, m.home_goal_timings, m.away_goal_timings, params.late_goal_discount
-            )
-            for m in valid
-        ],
-        dtype=np.float64,
-    )
     h_xg = np.array([np.nan if m.home_xg is None else m.home_xg for m in valid], dtype=np.float64)
     a_xg = np.array([np.nan if m.away_xg is None else m.away_xg for m in valid], dtype=np.float64)
-    obs_h, obs_a = calibrate_targets(hg_raw, ag_raw, adj[:, 0], adj[:, 1], h_xg, a_xg, params.xg_weight)
+    obs_h, obs_a = calibrate_targets(hg_raw, ag_raw, h_xg, a_xg, params.xg_weight)
 
     emp_goals = float(np.sum(w_arr * (obs_h + obs_a)) / max(2.0 * float(w_arr.sum()), 1e-9))
     prior_log_goal = math.log(max(emp_goals, 0.3))
@@ -280,6 +264,15 @@ def fit_dixon_coles(
     off -= off_mean
     defn -= def_mean
     mu += off_mean + def_mean
+
+    if params.rating_scale != 1.0:
+        h_before, a_before = log_rates(mu, ha, off, defn)
+        exp_before = np.bincount(d_arr, w_arr * (np.exp(h_before) + np.exp(a_before)), minlength=n_div)
+        off *= params.rating_scale
+        defn *= params.rating_scale
+        h_after, a_after = log_rates(mu, ha, off, defn)
+        exp_after = np.bincount(d_arr, w_arr * (np.exp(h_after) + np.exp(a_after)), minlength=n_div)
+        mu += np.where(exp_after > 0, np.log(np.maximum(exp_before, 1e-12) / np.maximum(exp_after, 1e-12)), 0.0)
 
     h_log, a_log = log_rates(mu, ha, off, defn)
     rho = estimate_rho(np.exp(h_log), np.exp(a_log), hg_raw.astype(np.int32), ag_raw.astype(np.int32), w_arr)
