@@ -3,8 +3,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from football.ingest.footystats import is_neutral_competition, normalize_match, select_seasons_to_sync
+from football.ingest import hkjc as hkjc_mod
 from football.ingest.hkjc import is_women_match, match_hkjc_by_schedule, parse_hkjc_match
-from football.ingest.wikidata import _clean_zh
+from football.ingest.wikidata import _clean_zh, enrich_from_wikidata
 
 
 def test_parse_hkjc_match_for_mapping():
@@ -126,3 +127,38 @@ def test_clean_zh_strips_suffix():
     assert _clean_zh("理文足球會") == "理文"
     assert _clean_zh("香港足球代表隊") == "香港"
     assert _clean_zh("南通支云足球俱乐部") in ("南通支雲", "南通支云")
+
+
+def test_fetch_hkjc_matches_sends_whitelisted_variables(monkeypatch):
+    captured: dict[str, object] = {}
+
+    def fake_post_gql(proxy_url: str, payload: dict, client=None) -> dict:
+        captured["payload"] = payload
+        return {"matches": []}
+
+    monkeypatch.setattr(hkjc_mod, "_post_gql", fake_post_gql)
+    assert hkjc_mod.fetch_hkjc_matches() == []
+    payload = captured["payload"]
+    assert "$fbOddsTypes: [FBOddsType]!" in payload["query"]
+    assert payload["variables"]["fbOddsTypes"] == ["HAD"]
+    assert payload["variables"]["fbOddsTypesM"] == ["HAD"]
+    assert payload["variables"]["showAllMatch"] is True
+
+
+def test_enrich_from_wikidata_does_not_query_dropped_hkjc_odds():
+    queries: list[str] = []
+
+    class FakeDB:
+        def fetch_all(self, sql: str, params=()):
+            queries.append(sql)
+            return []
+
+        def execute(self, sql: str, params=()):
+            queries.append(sql)
+
+        def executemany(self, sql: str, params_seq):
+            queries.append(sql)
+            return 0
+
+    assert enrich_from_wikidata(FakeDB(), limit=10) == (0, 0)
+    assert queries and all("hkjc_odds" not in q.lower() for q in queries)

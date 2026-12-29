@@ -50,11 +50,18 @@ def _has_youth_tag(name: str | None) -> bool:
     return bool(name and _YOUTH_RE.search(name))
 
 
+# HKJC GraphQL enforces a strict server-side query whitelist (WHITELIST_ERROR if trimmed or reformatted).
 _MATCHES_QUERY = """
-      query matchList($fbOddsTypesM: [FBOddsType]!, $showAllMatch: Boolean) {
-        matches(fbOddsTypes: $fbOddsTypesM, showAllMatch: $showAllMatch) {
+      query matchList($startIndex: Int, $endIndex: Int,$startDate: String, $endDate: String, $matchIds: [String], $tournIds: [String], $fbOddsTypes: [FBOddsType]!, $fbOddsTypesM: [FBOddsType]!, $inplayOnly: Boolean, $featuredMatchesOnly: Boolean, $frontEndIds: [String], $earlySettlementOnly: Boolean, $showAllMatch: Boolean) {
+        matches(startIndex: $startIndex,endIndex: $endIndex, startDate: $startDate, endDate: $endDate, matchIds: $matchIds, tournIds: $tournIds, fbOddsTypes: $fbOddsTypesM, inplayOnly: $inplayOnly, featuredMatchesOnly: $featuredMatchesOnly, frontEndIds: $frontEndIds, earlySettlementOnly: $earlySettlementOnly, showAllMatch: $showAllMatch) {
           id
+          frontEndId
+          matchDate
           kickOffTime
+          status
+          updateAt
+          sequence
+          esIndicatorEnabled
           homeTeam {
             id
             name_en
@@ -67,9 +74,82 @@ _MATCHES_QUERY = """
           }
           tournament {
             id
+            frontEndId
+            nameProfileId
+            isInteractiveServiceAvailable
             code
             name_en
             name_ch
+          }
+          isInteractiveServiceAvailable
+          inplayDelay
+          venue {
+            code
+            name_en
+            name_ch
+          }
+          tvChannels {
+            code
+            name_en
+            name_ch
+          }
+          liveEvents {
+            id
+            code
+          }
+          featureStartTime
+          featureMatchSequence
+          poolInfo {
+            normalPools
+            inplayPools
+            sellingPools
+            ntsInfo
+            entInfo
+          }
+          runningResult {
+            homeScore
+            awayScore
+            corner
+          }
+          runningResultExtra {
+            homeScore
+            awayScore
+            corner
+          }
+          adminOperation {
+            remark {
+              typ
+            }
+          }
+          foPools(fbOddsTypes: $fbOddsTypes) {
+            id
+            status
+            oddsType
+            instNo
+            inplay
+            name_ch
+            name_en
+            updateAt
+            expectedSuspendDateTime
+            lines {
+              lineId
+              status
+              condition
+              main
+              combinations {
+                combId
+                str
+                status
+                offerEarlySettlement
+                currentOdds
+                selections {
+                  selId
+                  str
+                  name_ch
+                  name_en
+                }
+              }
+            }
           }
         }
       }
@@ -85,13 +165,22 @@ _TEAM_LIST_QUERY = """query teamList {
 }"""
 
 _RESULTS_QUERY = """
-    query matchResults($startDate: String, $endDate: String, $startIndex: Int, $endIndex: Int, $teamId: String) {
+    query matchResults($startDate: String, $endDate: String, $startIndex: Int,$endIndex: Int,$teamId: String) {
+      timeOffset {
+        fb
+      }
       matchNumByDate(startDate: $startDate, endDate: $endDate, teamId: $teamId) {
         total
       }
-      matches: matchResult(startDate: $startDate, endDate: $endDate, startIndex: $startIndex, endIndex: $endIndex, teamId: $teamId) {
+      matches: matchResult(startDate: $startDate, endDate: $endDate, startIndex: $startIndex,endIndex: $endIndex, teamId: $teamId) {
         id
+        status
+        frontEndId
+        matchDayOfWeek
+        matchNumber
+        matchDate
         kickOffTime
+        sequence
         homeTeam {
           id
           name_en
@@ -105,7 +194,23 @@ _RESULTS_QUERY = """
         tournament {
           code
           name_en
-          name_ch
+          name_ch      
+        }
+        results {
+          homeResult
+          awayResult
+          resultConfirmType
+          payoutConfirmed
+          stageId
+          resultType
+          sequence
+        }
+        poolInfo {
+          payoutRefundPools
+          refundPools
+          ntsInfo
+          entInfo
+          definedPools
         }
       }
     }
@@ -134,18 +239,12 @@ def parse_hkjc_match(raw: dict[str, Any]) -> dict[str, Any]:
 def fetch_hkjc_matches(proxy_url: str = "") -> list[dict[str, Any]]:
     data = _post_gql(proxy_url, {
         "query": _MATCHES_QUERY,
-        "variables": {"fbOddsTypesM": ["HAD"], "showAllMatch": True},
+        "variables": {"fbOddsTypes": ["HAD"], "fbOddsTypesM": ["HAD"], "showAllMatch": True},
     })
     raw = data.get("matches") or []
     parsed = [m for r in raw if not _is_women_entry(m := parse_hkjc_match(r))]
     logging.info("HKJC fetched %d fixtures for mapping (%d kept after filtering women's)", len(raw), len(parsed))
     return parsed
-
-
-def _load_hkjc_maps(db: Database) -> tuple[dict[str, int], dict[str, int]]:
-    lg_map = {r["hkjc_id"]: int(r["id"]) for r in db.fetch_all("select id, hkjc_id from public.leagues where hkjc_id is not null")}
-    tm_map = {r["hkjc_id"]: int(r["id"]) for r in db.fetch_all("select id, hkjc_id from public.teams where hkjc_id is not null")}
-    return lg_map, tm_map
 
 
 def sync_hkjc_team_names(db: Database, proxy_url: str = "") -> int:
@@ -226,7 +325,10 @@ def _apply_links(db: Database, tm_updates: dict[int, tuple[str, str | None]], lg
 def ingest_hkjc(db: Database, proxy_url: str = "") -> int:
     """Sync HKJC team/league IDs and Traditional Chinese names (mapping only; no odds stored)."""
     sync_hkjc_team_names(db, proxy_url)
-    lg_map, tm_map = _load_hkjc_maps(db)
+    lg_rows = db.fetch_all("select id, hkjc_id, name_zh from public.leagues where hkjc_id is not null")
+    lg_map = {r["hkjc_id"]: int(r["id"]) for r in lg_rows}
+    lg_zh = {int(r["id"]): r["name_zh"] for r in lg_rows}
+    tm_map = {r["hkjc_id"]: int(r["id"]) for r in db.fetch_all("select id, hkjc_id from public.teams where hkjc_id is not null")}
     parsed = fetch_hkjc_matches(proxy_url)
     if not parsed:
         return 0
@@ -239,8 +341,12 @@ def ingest_hkjc(db: Database, proxy_url: str = "") -> int:
 
     tm_updates: dict[int, tuple[str, str | None]] = {}
     lg_updates: dict[int, tuple[str, str | None]] = {}
+    lg_zh_updates: dict[int, str] = {}
     for m in parsed:
         hid, aid, lid = tm_map.get(m["hkjc_home_id"]), tm_map.get(m["hkjc_away_id"]), lg_map.get(m["hkjc_tournament_id"])
+        if lid and m["tournament_name_zh"] and lg_zh.get(lid) != m["tournament_name_zh"]:
+            lg_zh_updates[lid] = m["tournament_name_zh"]
+            lg_zh[lid] = m["tournament_name_zh"]
         hit = next((w for w in by_pair.get((hid, aid), ()) if abs((w["kickoff_at"] - m["kickoff_at"]).total_seconds()) < 172800), None) if hid and aid else None
         if not hit and (hit := match_hkjc_by_schedule(m, window_matches, hid, aid)):
             if not hid and m["hkjc_home_id"]:
@@ -257,7 +363,12 @@ def ingest_hkjc(db: Database, proxy_url: str = "") -> int:
             lg_updates[lid] = (m["hkjc_tournament_id"], m["tournament_name_zh"])
 
     _apply_links(db, tm_updates, lg_updates)
-    logging.info("HKJC mapping sync: +%d teams, +%d leagues linked", len(tm_updates), len(lg_updates))
+    if lg_zh_updates:
+        db.executemany(
+            "update public.leagues set name_zh = %s where id = %s",
+            [(zh, lid) for lid, zh in lg_zh_updates.items()],
+        )
+    logging.info("HKJC mapping sync: +%d teams, +%d leagues linked, %d league names updated", len(tm_updates), len(lg_updates), len(lg_zh_updates))
     return len(tm_updates) + len(lg_updates)
 
 

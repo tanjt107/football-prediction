@@ -127,21 +127,14 @@ def enrich_from_wikidata(db: Database, limit: int = 50) -> tuple[int, int]:
     if cleaned_updates:
         db.executemany("update public.teams set name_zh = %s where id = %s", cleaned_updates)
 
-    db.execute(
-        """
-        update public.leagues l set name_zh = o.tournament_name_zh
-        from (select distinct hkjc_tournament_id, tournament_name_zh from public.hkjc_odds where hkjc_tournament_id is not null and tournament_name_zh is not null) o
-        where l.hkjc_id = o.hkjc_tournament_id and (l.name_zh is null or l.name_zh <> o.tournament_name_zh)
-        """
-    )
     state = {"throttled": False}
     with httpx.Client(headers=_HEADERS, timeout=8.0) as wd:
         leagues = db.fetch_all(
             """
             select l.id, l.footystats_name, l.country, l.transfermarkt_id from public.leagues l
             where (l.transfermarkt_id is null or l.name_zh is null)
-              and (l.ai_verified_at is null or exists (select 1 from public.hkjc_odds o where o.league_id = l.id))
-            order by exists (select 1 from public.hkjc_odds o where o.league_id = l.id) desc,
+              and l.ai_verified_at is null
+            order by (l.hkjc_id is not null) desc,
                      (l.country in ('Hong Kong', 'China')) desc, l.display_order, l.id
             limit %s
             """,
@@ -153,8 +146,8 @@ def enrich_from_wikidata(db: Database, limit: int = 50) -> tuple[int, int]:
             """
             select t.id, t.name_en, t.country, t.type, t.transfermarkt_id from public.teams t left join public.leagues l on l.id = t.league_id
             where (t.transfermarkt_id is null or t.name_zh is null)
-              and (t.ai_verified_at is null or exists (select 1 from public.hkjc_odds o where t.id in (o.home_team_id, o.away_team_id)))
-            order by exists (select 1 from public.hkjc_odds o where t.id in (o.home_team_id, o.away_team_id)) desc,
+              and t.ai_verified_at is null
+            order by (t.hkjc_id is not null) desc,
                      t.in_team_rating desc,
                      (t.country in ('Hong Kong', 'China', 'Macau')) desc,
                      (t.type = 'International') desc,
